@@ -9,7 +9,6 @@ type RunContext = { controller: AbortController; process?: ReturnType<typeof Bun
 type RpcOutcome = { text: string; error?: string; needsInput: boolean };
 const API_NAMES = { 'openai-chat': 'openai-completions', 'openai-responses': 'openai-responses', gemini: 'google-generative-ai', anthropic: 'anthropic-messages' } as const;
 const OMITTED_NAMES = new Set(['node_modules', 'auth.json', 'models.yml', 'models.json', 'secrets.json', 'config.yml']);
-const CRYPTO_TARGET = /\b(?:cryptanalysis|cryptographic\s+attack|rsa\s+(?:attack|factor|decrypt)|(?:break|crack)\s+(?:rsa|aes|sha|encryption)|discrete\s+logarithm|ecdlp|ecdh\s+attack|key\s+recovery)\b|(?:密码分析|破解(?:密码算法|加密算法|RSA|AES)|恢复私钥|求解离散对数|攻击椭圆曲线)/i;
 
 function withoutReasoning(value: string): string {
   return value.replace(/<think(?:ing)?\b[^>]*>[\s\S]*?<\/think(?:ing)?>/gi, '[已省略推理内容]')
@@ -84,10 +83,6 @@ export class AgentRunner {
     if (task.attachments.some(file => file.status !== 'completed')) {
       this.host.updateTask(taskId, { status: 'needs_input', stage: '请先完成附件下载', error: '有附件未下载完成。' }); return;
     }
-    if (task.category === 'crypto' || CRYPTO_TARGET.test(task.title + '\n' + task.description)) {
-      this.host.updateTask(taskId, { status: 'needs_input', stage: '该目标不受支持', error: '本工作台不执行密码分析或针对密码保护及其数学基础的攻击。' });
-      this.host.addEvent(taskId, 'info', '检测到密码分析目标，未启动模型或执行工具。'); return;
-    }
     const routing = this.host.getRouting();
     const timeoutMs = bounded(routing.maxTaskSeconds, 900, 10, 86_400) * 1000;
     const ctx: RunContext = { controller: new AbortController(), secrets: [], deadline: Date.now() + timeoutMs, cancelled: false };
@@ -115,9 +110,6 @@ export class AgentRunner {
         } catch {
           aborted(ctx.controller.signal);
           this.host.addEvent(taskId, 'info', '初步分析未返回可用分类；保留当前分类与难度继续。');
-        }
-        if (task.category === 'crypto') {
-          this.host.updateTask(taskId, { status: 'needs_input', stage: '该目标不受支持', error: '分类结果涉及密码分析，执行已停止。' }); return;
         }
       }
       aborted(ctx.controller.signal);
@@ -187,7 +179,7 @@ export class AgentRunner {
       const events = this.host.getEvents(taskId);
       let markdown = renderLocalWriteup(task, events, files);
       const modelId = this.host.getRouting().writeupModelId;
-      if (modelId && task.category !== 'crypto' && !CRYPTO_TARGET.test(task.title + '\n' + task.description)) {
+      if (modelId) {
         try {
           const model = await this.host.resolveModel(modelId);
           const response = await this.host.requestModel(model, { system: EXECUTION_SYSTEM_PROMPT + '\n只整理记录，不能声称进行了未记录的验证。', prompt: buildTaskPrompt(task, 'writeup') + '\n以下是本地生成的事实记录，保留未验证状态：\n' + markdown.slice(0, 70_000), maxOutputTokens: Math.min(model.maxOutputTokens, 6000), signal: this.active.get(taskId)?.controller.signal });

@@ -185,10 +185,19 @@ svg { width: 18px; height: 18px; flex-shrink: 0; vertical-align: middle; }
 .fw-custom-section-heading .btn { min-height: 32px; padding: 4px 8px; font-size: var(--text-sm); }
 .fw-custom-section-gap { margin-top: var(--space-8); }
 .fw-custom-description { white-space: pre-wrap; overflow-wrap: anywhere; }
+.fw-custom-description-clamped { display: -webkit-box; -webkit-line-clamp: 10; -webkit-box-orient: vertical; overflow: hidden; }
 .fw-custom-source { display: flex; flex-direction: column; gap: var(--space-1); margin-top: var(--space-4); }
 .fw-custom-link { color: var(--accent); overflow-wrap: anywhere; text-underline-offset: 3px; }
 .fw-custom-result { border-left: 2px solid var(--success); padding: var(--space-3) var(--space-4); margin-top: var(--space-6); background: var(--success-soft); }
 .fw-custom-result h3 { margin-bottom: var(--space-2); }
+.fw-custom-result-text { max-height: 260px; overflow-y: auto; }
+.fw-custom-flag { margin-bottom: var(--space-6); padding: var(--space-4); border: 1px solid color-mix(in srgb, var(--success), var(--surface) 70%); border-left: 2px solid var(--success); border-radius: var(--radius-control); background: var(--success-soft); }
+.fw-custom-flag .fw-custom-section-heading { margin-bottom: var(--space-2); }
+.fw-custom-flag-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.fw-custom-flag-row + .fw-custom-flag-row { margin-top: var(--space-2); }
+.fw-custom-flag-value { font: var(--text-sm)/1.6 var(--font-mono); overflow-wrap: anywhere; }
+.fw-custom-needs-input { margin: 0 var(--space-6) var(--space-4); padding: var(--space-4); border: 1px solid color-mix(in srgb, var(--warning), var(--surface) 70%); border-left: 2px solid var(--warning); border-radius: var(--radius-control); background: var(--warning-soft); }
+.fw-custom-needs-input h3 { margin-bottom: var(--space-2); font-size: var(--text-base); }
 .fw-custom-attachment { padding: var(--space-4) 0; border-bottom: 1px solid var(--border); }
 .fw-custom-attachment-name { display: flex; align-items: center; gap: var(--space-2); }
 .fw-custom-attachment-name > strong { min-width: 0; overflow-wrap: anywhere; font-size: var(--text-sm); font-weight: var(--weight-medium); }
@@ -211,6 +220,17 @@ svg { width: 18px; height: 18px; flex-shrink: 0; vertical-align: middle; }
 .fw-custom-event-result::before { background: var(--success); }
 .fw-custom-event-meta { display: flex; gap: var(--space-3); color: var(--muted); font-size: var(--text-xs); margin-bottom: var(--space-2); }
 .fw-custom-event .fw-custom-description { font-size: var(--text-sm); }
+.fw-custom-latest-output { margin-bottom: var(--space-6); padding: var(--space-4); border: 1px solid var(--border); border-left: 2px solid var(--success); border-radius: var(--radius-control); background: var(--success-soft); }
+.fw-custom-latest-output .fw-custom-section-heading { margin-bottom: var(--space-2); }
+.fw-custom-latest-text { margin: 0; max-height: 132px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--text-sm)/1.65 var(--font-mono); }
+.fw-custom-event-scroll { max-height: 58vh; overflow-y: auto; overscroll-behavior: contain; padding-right: var(--space-2); }
+.fw-custom-event-tool { padding-bottom: var(--space-2); }
+.fw-custom-tool-lines { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.fw-custom-tool-line { display: flex; align-items: baseline; gap: var(--space-3); font-size: var(--text-xs); line-height: 1.6; color: var(--muted); }
+.fw-custom-tool-name { color: var(--ink); }
+.fw-custom-tool-line-error .fw-custom-tool-state, .fw-custom-tool-state-error { color: var(--danger); }
+.fw-custom-tool-group > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-3); cursor: pointer; font-size: var(--text-xs); color: var(--muted); }
+.fw-custom-tool-group[open] > summary { margin-bottom: var(--space-2); }
 .fw-custom-code { margin: var(--space-4) 0 0; padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--bg); font-size: var(--text-sm); line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 600px; overflow-y: auto; }
 .fw-custom-file-preview { margin-top: var(--space-6); }
 .fw-custom-file-preview h3 { overflow-wrap: anywhere; font-size: var(--text-sm); }

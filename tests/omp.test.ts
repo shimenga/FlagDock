@@ -119,6 +119,21 @@ describe('AgentRunner local omp RPC integration', () => {
     expect(ctx.paidRequests()).toBe(0);
   });
 
+  test('executes crypto tasks and keeps the crypto classification', async () => {
+    const ctx = await setup('crypto classification fixture', { triageModelId: 'classifier' });
+    ctx.host.updateTask(ctx.task().id, { category: 'crypto', difficulty: 'medium' });
+    ctx.host.requestModel = async () => ({ text: JSON.stringify({ category: 'crypto', difficulty: 'hard', reason: 'Small RSA modulus with reused factor.' }), toolCalling: false, inputTokens: 12, outputTokens: 8 });
+    await ctx.run();
+    expect(ctx.task().category).toBe('crypto');
+    expect(ctx.task().difficulty).toBe('hard');
+    expect(ctx.task().status).toBe('completed');
+    expect(ctx.spawns).toHaveLength(1);
+    const executionPrompt = ctx.spawns[0].frames.find(frame => frame.type === 'prompt')?.message;
+    expect(executionPrompt).toContain('"category": "crypto"');
+    expect(ctx.events.some(event => event.message.includes('不受支持'))).toBe(false);
+    expect(ctx.paidRequests()).toBe(0);
+  });
+
   test('waits for session_settled after a yielded prompt and includes late artifacts', async () => {
     const ctx = await setup('case:late-settle');
     let completed = false;

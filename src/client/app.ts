@@ -17,6 +17,9 @@ let selectedTab: Tab = 'overview', connected = false, modelDirty = false;
 let taskRequest = 0, refreshTimer: ReturnType<typeof setTimeout> | undefined, toastTimer: ReturnType<typeof setTimeout> | undefined;
 let modal: HTMLDialogElement | null = null;
 const taskData = new Map<string, { events: TaskEvent[]; files: Artifact[]; loaded: boolean; error?: string }>();
+const eventFollow = new Map<string, boolean>(), eventScroll = new Map<string, number>(), openToolGroups = new Set<string>();
+const fileFlags = new Map<string, string[]>(), flagScans = new Set<string>();
+const FLAG_PATTERN = /\b[A-Za-z][A-Za-z0-9_]{1,30}\{[^{}\n]{1,200}\}/g;
 const shellGrants = new Map<string, boolean>();
 const promptRoles = new Map<string, ModelRole>();
 const prompts = new Map<string, { text: string; role: ModelRole; modelId: string | null }>();
@@ -134,13 +137,70 @@ function renderDetail(): void {
   for (const [key, label] of [['overview', '题目信息'], ['events', '事件记录' + (cache?.loaded ? ' · ' + cache.events.length : '')], ['files', '文件' + (cache?.loaded ? ' · ' + cache.files.length : '')], ['prompt', 'Prompt'], ['writeup', 'WP']]) { const b = button(label, () => { selectedTab = key as Tab; renderDetail(); }, 'ghost'); b.className = 'fw-custom-tab'; b.id = 'tab-' + key; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(selectedTab === key)); b.setAttribute('aria-controls', 'task-tab-panel'); b.tabIndex = selectedTab === key ? 0 : -1; b.addEventListener('keydown', e => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) { e.preventDefault(); const list = [...tabs.querySelectorAll<HTMLButtonElement>('[role=tab]')], i = list.indexOf(b), next = e.key === 'Home' ? 0 : e.key === 'End' ? list.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + list.length) % list.length; list[next].click(); document.getElementById(list[next].id)?.focus(); } }); tabs.append(b); }
   const body = el('div', 'panel-body fw-custom-detail-body'); body.id = 'task-tab-panel'; body.setAttribute('role', 'tabpanel'); body.setAttribute('aria-labelledby', 'tab-' + selectedTab); body.tabIndex = 0;
   if (selectedTab === 'overview') renderOverview(body, t); else if (selectedTab === 'events') renderEvents(body, t); else if (selectedTab === 'files') renderFiles(body, t); else if (selectedTab === 'prompt') renderPrompt(body, t); else renderWriteup(body, t);
-  const nodes: Node[] = [top, el('div', 'fw-custom-shell-authorize', shellCheck)]; if (t.error) nodes.push(el('p', 'field-error fw-custom-detail-error', t.error)); nodes.push(tabs, body); replaceContent(detailEl, ...nodes);
+  const nodes: Node[] = [top, el('div', 'fw-custom-shell-authorize', shellCheck)];
+  if (t.error) nodes.push(el('p', 'field-error fw-custom-detail-error', t.error));
+  else if (t.status === 'needs_input') nodes.push(needsInputNote(t));
+  nodes.push(tabs, body); replaceContent(detailEl, ...nodes);
+}
+/** Explain a paused run: the model's own request, or where an unmarked reply stopped. */
+function needsInputNote(t: TaskRecord): HTMLElement {
+  const summary = compactOutput(t.resultSummary || ''), marker = summary.lastIndexOf('STATUS: NEEDS_INPUT');
+  const ask = marker >= 0 ? summary.slice(marker + 'STATUS: NEEDS_INPUT'.length).trim() : '';
+  const detail = ask ? (ask.length > 1200 ? ask.slice(0, 1200) + '\n…' : ask) : summary ? '…\n' + summary.slice(-900) : '';
+  const section = el('section', 'fw-custom-needs-input', el('h3', '', ask ? '模型请求补充' : '未收到明确结论'), el('p', 'fw-custom-description', ask ? '模型要求以下信息后才能继续：' : summary ? '本轮没有输出 STATUS: DONE 或 STATUS: NEEDS_INPUT 结论，模型在下面位置结束。请检查是否需要补充附件、Shell 授权或直接重试。' : '本轮没有产生模型输出。请检查模型路由、接口与执行日志后重试。'));
+  if (detail) section.append(el('pre', 'fw-custom-latest-text', detail));
+  return section;
+}
+/** Flag-shaped tokens; placeholders such as flag{...} are ignored. */
+function findFlags(text: string): string[] {
+  const found = new Set<string>();
+  for (const raw of text.match(FLAG_PATTERN) || []) if (!/[.…]/.test(raw) && raw.length <= 220) found.add(raw);
+  return [...found];
+}
+function flagsFor(t: TaskRecord, events: TaskEvent[]): string[] {
+  return findFlags([t.resultSummary || '', ...events.map(e => e.message), ...(fileFlags.get(t.id) ?? [])].join('\n'));
+}
+async function scanFlagFile(t: TaskRecord): Promise<void> {
+  if (flagScans.has(t.id)) return;
+  const wp = taskData.get(t.id)?.files.find(f => f.path.replace(/\\/g, '/') === 'writeup.md');
+  if (!wp) return;
+  flagScans.add(t.id);
+  try {
+    const flags = findFlags(await readFile(t.id, wp.path, wp.size));
+    if (!flags.length) return;
+    fileFlags.set(t.id, flags);
+    if (selectedTaskId === t.id && page === 'tasks') renderDetail();
+  } catch { /* WP remains readable from its own tab. */ }
+}
+function flagCard(flags: string[]): HTMLElement {
+  const section = el('section', 'fw-custom-flag', el('div', 'fw-custom-section-heading', el('h3', '', 'Flag'), el('span', 'help', '模型给出 · 未验证')));
+  for (const flag of flags.slice(0, 3)) {
+    const copy = button('复制', e => busy(e.currentTarget as HTMLButtonElement, '复制中…', async () => { await copyText(flag); notify('Flag 已复制。'); }), 'ghost', 'copy');
+    section.append(el('div', 'fw-custom-flag-row', el('code', 'fw-custom-flag-value', flag), copy));
+  }
+  return section;
+}
+const expandedDescriptions = new Set<string>();
+/** Scraped pages carry table whitespace; collapse it before display. */
+function cleanDescription(value: string): string {
+  return compactOutput(value.split('\n').map(line => line.replace(/[ \t\u00a0]+/g, ' ').trim()).join('\n'));
+}
+/** Model progress text is half blank lines; keep every non-empty line, drop the rest. */
+function compactOutput(value: string): string {
+  return value.replace(/\r\n?/g, '\n').split('\n').map(line => line.replace(/[ \t]+$/g, '')).filter(line => line.trim()).join('\n').trim();
 }
 function renderOverview(body: HTMLElement, t: TaskRecord): void {
-  body.append(el('div', 'fw-custom-section-heading', el('h3', '', '题目描述'), el('span', 'help', t.stage ? '当前阶段：' + t.stage : '尚未开始执行')), el('div', 'fw-custom-description', t.description || '暂无描述。'));
+  const events = taskData.get(t.id)?.events ?? [], flags = flagsFor(t, events);
+  if (flags.length) body.append(flagCard(flags));
+  else if (taskData.get(t.id)?.loaded) void scanFlagFile(t);
+  const text = cleanDescription(t.description || '') || '暂无描述。';
+  const long = text.length > 480 || text.split('\n').length > 20, expanded = expandedDescriptions.has(t.id);
+  const toggle = long ? button(expanded ? '收起' : '展开全文', () => { if (expanded) expandedDescriptions.delete(t.id); else expandedDescriptions.add(t.id); renderDetail(); }, 'ghost') : null;
+  if (toggle) toggle.setAttribute('aria-expanded', String(expanded));
+  body.append(el('div', 'fw-custom-section-heading', el('h3', '', '题目描述'), el('div', 'fw-custom-actions', el('span', 'help', t.stage ? '当前阶段：' + t.stage : '尚未开始执行'), toggle)), el('div', 'fw-custom-description' + (long && !expanded ? ' fw-custom-description-clamped' : ''), text));
   if (t.sourceUrl) body.append(el('div', 'fw-custom-source', el('span', 'help', '来源'), safeLink(t.sourceUrl)));
   if (t.difficultyReason) body.append(el('p', 'help', '难度评估（未验证）：' + t.difficultyReason));
-  if (t.resultSummary) body.append(el('div', 'fw-custom-result', el('h3', '', '执行摘要'), el('p', 'fw-custom-description', t.resultSummary)));
+  if (t.resultSummary) body.append(el('div', 'fw-custom-result', el('h3', '', '执行摘要'), el('div', 'fw-custom-description fw-custom-result-text', compactOutput(t.resultSummary))));
   const download = button('重试 / 续传', e => busy(e.currentTarget as HTMLButtonElement, '正在排队…', async () => { await api(taskPath(t.id, '/download'), 'POST', {}); notify('附件下载已重新排队。'); await refreshTasks(); }), 'ghost', 'refresh'); download.disabled = ['downloading', 'running'].includes(t.status);
   const check = button('检查本地附件', e => busy(e.currentTarget as HTMLButtonElement, '正在检查…', async () => { const task = await api<TaskRecord>(taskPath(t.id, '/check-files'), 'POST', {}); const i = boot!.tasks.findIndex(x => x.id === task.id); if (i >= 0) boot!.tasks[i] = task; notify('本地附件检查已完成，请查看附件状态。'); renderStats(); renderTaskList(); renderDetail(); await loadTaskDetails(t.id); }), 'ghost'); check.disabled = ['downloading', 'running'].includes(t.status);
   body.append(el('div', 'fw-custom-section-heading fw-custom-section-gap', el('h3', '', '附件 · ' + t.attachments.length), t.attachments.length ? el('div', 'fw-custom-actions', download, check) : null));
@@ -152,11 +212,70 @@ function renderOverview(body: HTMLElement, t: TaskRecord): void {
   }
   body.append(el('dl', 'fw-custom-metadata fw-custom-section-gap', el('div', '', el('dt', '', '任务目录'), el('dd', 'mono', t.workspacePath || '创建目录后显示')), el('div', '', el('dt', '', '执行模型'), el('dd', '', boot?.models.find(m => m.id === t.modelId)?.name || '尚未选择')), el('div', '', el('dt', '', '费用记录'), el('dd', 'mono', '—'))));
 }
+type ToolTrace = { name: string; startAt: string; endAt?: string; state: 'running' | 'ok' | 'error' };
+type EventRow = { kind: 'event'; event: TaskEvent } | { kind: 'tools'; rows: ToolTrace[] };
+
+/** Pair tool start/end events by name and order so one call renders as one line. */
+function toolTrace(event: TaskEvent): { phase: 'start' | 'end'; name: string; error: boolean } | null {
+  if (event.kind !== 'tool') return null;
+  let match = /^开始工具[：:]\s*(.+)$/.exec(event.message);
+  if (match) return { phase: 'start', name: match[1], error: false };
+  match = /^工具结束[：:]\s*(.+)$/.exec(event.message);
+  if (match) return { phase: 'end', name: match[1], error: false };
+  match = /^工具返回错误[：:]\s*(.+)$/.exec(event.message);
+  return match ? { phase: 'end', name: match[1], error: true } : null;
+}
+function eventRows(events: TaskEvent[]): EventRow[] {
+  const rows: EventRow[] = [], pending = new Map<string, ToolTrace[]>();
+  let group: ToolTrace[] = [];
+  const flush = () => { if (group.length) rows.push({ kind: 'tools', rows: group }); group = []; pending.clear(); };
+  for (const event of events) {
+    const trace = toolTrace(event);
+    if (!trace) { flush(); rows.push({ kind: 'event', event }); continue; }
+    if (trace.phase === 'start') { const row: ToolTrace = { name: trace.name, startAt: event.createdAt, state: 'running' }; group.push(row); const queue = pending.get(trace.name) ?? []; queue.push(row); pending.set(trace.name, queue); continue; }
+    const row = pending.get(trace.name)?.shift();
+    if (row) { row.endAt = event.createdAt; row.state = trace.error ? 'error' : 'ok'; }
+    else group.push({ name: trace.name, startAt: event.createdAt, endAt: event.createdAt, state: trace.error ? 'error' : 'ok' });
+  }
+  flush();
+  return rows;
+}
+function clock(value: string): string { const d = new Date(value); return Number.isNaN(d.getTime()) ? '—' : d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }); }
+function toolLine(row: ToolTrace, active: boolean): HTMLElement {
+  const state = row.state === 'error' ? '错误' : row.state === 'ok' ? '完成' : active ? '进行中' : '未记录结束';
+  let spent = '';
+  if (row.endAt) { const ms = new Date(row.endAt).getTime() - new Date(row.startAt).getTime(); if (Number.isFinite(ms) && ms >= 0) spent = ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(1) + ' s'; }
+  return el('li', 'fw-custom-tool-line' + (row.state === 'error' ? ' fw-custom-tool-line-error' : ''), el('time', 'mono', clock(row.startAt)), el('span', 'mono fw-custom-tool-name', row.name), el('span', 'fw-custom-tool-state', state), spent ? el('span', 'mono', spent) : null);
+}
 function renderEvents(body: HTMLElement, t: TaskRecord): void {
   const cache = taskData.get(t.id); if (!cache?.loaded) { body.append(empty('正在读取事件', '从本地记录加载执行过程。')); return; } if (cache.error) body.append(el('p', 'field-error', cache.error));
   if (!cache.events.length) { body.append(empty('尚无执行记录', '运行任务后，下载、模型与工具事件会显示在这里。', button('刷新记录', () => loadTaskDetails(t.id), 'secondary', 'refresh'))); return; }
+  const summary = compactOutput(t.resultSummary || ''), active = t.status === 'running';
+  if (summary && !(t.status === 'needs_input' && !t.error)) {
+    const tail = (summary.length > 900 ? '…\n' : '') + summary.slice(-900);
+    body.append(el('section', 'fw-custom-latest-output', el('div', 'fw-custom-section-heading', el('h3', '', '最新输出'), el('span', 'help', (active ? '截至上次执行 · ' : '') + '未验证')), el('pre', 'fw-custom-latest-text', tail)));
+  }
   const list = el('ol', 'fw-custom-event-list'), kinds: Record<string, string> = { info: '信息', download: '下载', model: '模型', tool: '工具', error: '错误', result: '结果' };
-  for (const e of cache.events) list.append(el('li', 'fw-custom-event fw-custom-event-' + e.kind, el('div', 'fw-custom-event-meta', el('time', 'mono', date(e.createdAt)), el('span', '', kinds[e.kind] || e.kind)), el('p', 'fw-custom-description', e.message))); body.append(list);
+  for (const row of eventRows(cache.events)) {
+    if (row.kind === 'event') { const e = row.event; list.append(el('li', 'fw-custom-event fw-custom-event-' + e.kind, el('div', 'fw-custom-event-meta', el('time', 'mono', date(e.createdAt)), el('span', '', kinds[e.kind] || e.kind)), el('p', 'fw-custom-description', e.message))); continue; }
+    const failures = row.rows.filter(r => r.state === 'error').length, item = el('li', 'fw-custom-event fw-custom-event-tool');
+    if (row.rows.length <= 2) { const lines = el('ul', 'fw-custom-tool-lines'); for (const trace of row.rows) lines.append(toolLine(trace, active)); item.append(lines); }
+    else {
+      const last = row.rows[row.rows.length - 1], key = row.rows[0].startAt, group = el('details', 'fw-custom-tool-group');
+      const heading = el('summary', 'fw-custom-tool-group-summary', el('span', '', '工具调用 · ' + row.rows.length + ' 次'), el('span', 'mono', '最近 ' + last.name), el('span', failures ? 'fw-custom-tool-state-error' : '', failures ? failures + ' 个错误' : row.rows.some(r => r.state === 'running') && active ? '进行中' : '已完成'));
+      group.open = openToolGroups.has(key);
+      group.addEventListener('toggle', () => { if (group.open) openToolGroups.add(key); else openToolGroups.delete(key); });
+      const lines = el('ul', 'fw-custom-tool-lines'); for (const trace of row.rows) lines.append(toolLine(trace, active));
+      group.append(heading, lines); item.append(group);
+    }
+    list.append(item);
+  }
+  const scroller = el('div', 'fw-custom-event-scroll'); scroller.append(list);
+  scroller.addEventListener('scroll', () => { eventScroll.set(t.id, scroller.scrollTop); eventFollow.set(t.id, scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 32); });
+  body.append(scroller);
+  if (eventFollow.get(t.id) !== false) scroller.scrollTop = scroller.scrollHeight;
+  else scroller.scrollTop = Math.min(eventScroll.get(t.id) ?? 0, scroller.scrollHeight);
+  requestAnimationFrame(() => { if (eventFollow.get(t.id) !== false) scroller.scrollTop = scroller.scrollHeight; });
 }
 function renderFiles(body: HTMLElement, t: TaskRecord): void {
   const cache = taskData.get(t.id); if (!cache?.loaded) { body.append(empty('正在读取文件', '正在检查题目的工作目录。')); return; } if (cache.error) body.append(el('p', 'field-error', cache.error));
