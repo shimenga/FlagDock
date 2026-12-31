@@ -7,6 +7,8 @@ const captureButton = document.querySelector('#capture');
 const scanButton = document.querySelector('#scan');
 const importButton = document.querySelector('#import-selected');
 const showSolved = document.querySelector('#show-solved');
+const selectAllButton = document.querySelector('#select-all');
+const invertButton = document.querySelector('#invert-selection');
 let scanResult;
 let busy = false;
 const saved = await chrome.storage.local.get({ endpoint: 'http://127.0.0.1:4317', token: '' });
@@ -27,11 +29,25 @@ function setBusy(value) {
   document.querySelectorAll('.fw-custom-item input').forEach(input => { input.disabled = value || input.dataset.imported === 'true'; });
   updateSelection();
 }
+function selectableBoxes() {
+  return [...document.querySelectorAll('#challenge-list .fw-custom-item input[data-key]')].filter(input => input.dataset.imported !== 'true');
+}
+function applySelection(mode) {
+  for (const input of selectableBoxes()) {
+    input.checked = mode === 'all' ? true : !input.checked;
+    const item = scanResult?.items.find(entry => entry.key === input.dataset.key);
+    if (item) item.selected = input.checked;
+  }
+  updateSelection();
+}
 function updateSelection() {
-  const count = document.querySelectorAll('.fw-custom-item input:checked:not([data-imported="true"])').length;
+  const boxes = selectableBoxes(), count = boxes.filter(input => input.checked).length;
   importButton.textContent = count ? `导入所选摘要（${count}）` : '导入所选摘要';
   importButton.disabled = busy || !count;
+  selectAllButton.disabled = invertButton.disabled = busy || !boxes.length;
 }
+selectAllButton.addEventListener('click', () => applySelection('all'));
+invertButton.addEventListener('click', () => applySelection('invert'));
 async function inspect(mode) {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab?.id || !/^https?:/i.test(tab.url || '')) throw new Error('请先打开一个 HTTP(S) 题目页面。');

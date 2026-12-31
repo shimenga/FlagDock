@@ -35,7 +35,13 @@
     <section id="scan-results" hidden aria-labelledby="scan-heading">
       <h2 id="scan-heading">本页题目</h2>
       <p id="scan-summary" class="fw-custom-note"></p>
-      <label for="show-solved" class="fw-custom-toggle"><input id="show-solved" type="checkbox">显示已完成题目</label>
+      <div class="fw-custom-select-bar">
+        <label for="show-solved" class="fw-custom-toggle"><input id="show-solved" type="checkbox">显示已完成题目</label>
+        <div class="fw-custom-bulk" role="group" aria-label="批量选择">
+          <button id="select-all" type="button" class="fw-custom-secondary" disabled>全选</button>
+          <button id="invert-selection" type="button" class="fw-custom-secondary" disabled>反选</button>
+        </div>
+      </div>
       <div id="challenge-list" class="fw-custom-list" role="group" aria-label="选择要导入的题目摘要"></div>
       <button id="import-selected" type="button" class="fw-custom-import" disabled>导入所选摘要</button>
       <p class="fw-custom-note">摘要不含完整题面。打开题目后，点击“采集当前题目”获取附件和实例地址。</p>
