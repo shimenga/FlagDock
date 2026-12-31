@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>CTF Workbench · 采集</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header><span class="mark" aria-hidden="true">F</span><div><strong>CTF WORKBENCH</strong><span class="caption">把当前题目带回工作台</span></div></header>
+  <main>
+    <h1>采集当前题目</h1>
+    <p>自动识别题面和附件链接。首次使用时，从工作台的设置页面复制配对码。</p>
+    <label for="endpoint">本地工作台地址</label>
+    <input id="endpoint" type="url" value="http://127.0.0.1:4317" autocomplete="url">
+    <label for="token">配对码</label>
+    <input id="token" type="password" autocomplete="off" placeholder="粘贴设置页中的配对码">
+    <div class="actions"><button id="save" class="secondary">保存配置</button><button id="capture">识别并导入</button></div>
+    <p id="status" role="status" aria-live="polite"></p>
+    <p class="note">先打开具体题目，再点击导入。选中文字时优先采集选区；登录凭据不会自动导出。需要登录的附件可能需要手动补充。</p>
+    <a id="open" href="http://127.0.0.1:4317" target="_blank" rel="noopener">打开本地工作台 ↗</a>
+  </main>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

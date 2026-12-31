@@ -1,0 +1,12 @@
+{
+  "name": "flagdock",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun run src/launch.ts",
+    "dev": "bun --watch src/server.ts",
+    "test": "bun test",
+    "build": "bun build src/client/app.ts --outdir public/assets --target browser --minify"
+  }
+}

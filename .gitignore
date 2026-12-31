@@ -1,0 +1,13 @@
+.data/
+workspace/
+public/assets/
+node_modules/
+.env
+.env.*
+!.env.example
+*.log
+review/screenshots/
+# Generated local verification evidence; keep review scripts and reports.
+review/**/*.png
+review/**/*.json
+review/*.txt
