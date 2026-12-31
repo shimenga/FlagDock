@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "CTF Workbench Capture",
-  "version": "0.1.0",
-  "description": "识别当前题面和附件链接，发送到自己的本地工作台。",
+  "name": "FlagDock Capture",
+  "version": "0.2.0",
+  "description": "采集题面、附件和远程实例，预览题目列表并跳过已完成题目。",
   "permissions": ["activeTab", "scripting", "storage"],
   "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
   "action": { "default_title": "采集当前题目", "default_popup": "popup.html" }

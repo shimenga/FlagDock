@@ -4,6 +4,7 @@ import type { ModelCatalogLookupResult } from '../model-catalog';
 type Child = Node | string | number | null | undefined | false;
 type Page = 'tasks' | 'models' | 'routing' | 'settings';
 type Tab = 'overview' | 'events' | 'files' | 'prompt' | 'writeup';
+type TaskDeletionResult = { ok: boolean; deletedIds?: string[]; deletedCount?: number; filesDeleted?: boolean; partial?: boolean; error?: string };
 const root = document.getElementById('app')!;
 const statusNames: Record<string, string> = { queued: '等待处理', downloading: '下载中', ready: '已就绪', running: '运行中', needs_input: '需要补充', completed: '已完成', failed: '失败', cancelled: '已取消' };
 const categories: Record<string, string> = { auto: '自动识别', web: 'Web', pwn: 'Pwn', reverse: '逆向', forensics: '取证', misc: 'Misc', crypto: 'Crypto' };
@@ -14,13 +15,16 @@ const protocols: Record<string, string> = { 'openai-chat': 'OpenAI Chat Completi
 let page: Page = 'tasks', boot: Bootstrap | null = null;
 let selectedTaskId: string | null = null, selectedModelId: string | null = null;
 let selectedTab: Tab = 'overview', connected = false, modelDirty = false;
-let taskRequest = 0, refreshTimer: ReturnType<typeof setTimeout> | undefined, toastTimer: ReturnType<typeof setTimeout> | undefined;
+let taskRequest = 0, tasksRefreshRequest = 0, refreshTimer: ReturnType<typeof setTimeout> | undefined, toastTimer: ReturnType<typeof setTimeout> | undefined;
+let taskDetailController: AbortController | null = null, deletionRequestPending = false;
+let updateDeletionDialog: (() => void) | null = null;
 let modal: HTMLDialogElement | null = null;
 const taskData = new Map<string, { events: TaskEvent[]; files: Artifact[]; loaded: boolean; error?: string }>();
 const eventFollow = new Map<string, boolean>(), eventScroll = new Map<string, number>(), openToolGroups = new Set<string>();
 const fileFlags = new Map<string, string[]>(), flagScans = new Set<string>();
 const FLAG_PATTERN = /\b[A-Za-z][A-Za-z0-9_]{1,30}\{[^{}\n]{1,200}\}/g;
 const shellGrants = new Map<string, boolean>();
+const targetChecksPending = new Set<string>(), targetCheckErrors = new Map<string, string>();
 const promptRoles = new Map<string, ModelRole>();
 const prompts = new Map<string, { text: string; role: ModelRole; modelId: string | null }>();
 const previews = new Map<string, { path: string; text: string }>();
@@ -64,9 +68,10 @@ function badge(status: string): HTMLElement { const variant = ['completed', 'rea
 function bytes(n: number): string { return !Number.isFinite(n) ? '—' : n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KiB' : n < 1073741824 ? (n / 1048576).toFixed(1) + ' MiB' : (n / 1073741824).toFixed(1) + ' GiB'; }
 function date(value: string): string { const d = new Date(value); return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }); }
 function errorText(e: unknown): string { return e instanceof Error ? e.message : '请求未完成，请重试。'; }
+class ApiError extends Error { constructor(message: string, readonly status: number) { super(message); } }
 async function api<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
   const r = await fetch(path, { method, credentials: 'same-origin', headers: body === undefined ? undefined : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), signal });
-  if (!r.ok) { const result = await r.json().catch(() => null); throw new Error(result?.error || '请求失败（' + r.status + '），请检查本地服务。'); } return r.json() as Promise<T>;
+  if (!r.ok) { const result = await r.json().catch(() => null); throw new ApiError(result?.error || '请求失败（' + r.status + '），请检查本地服务。', r.status); } return r.json() as Promise<T>;
 }
 function notify(text: string): void { document.querySelector('.toast')?.remove(); if (toastTimer) clearTimeout(toastTimer); const n = el('div', 'toast', icon('check'), text); n.setAttribute('role', 'status'); document.body.append(n); toastTimer = setTimeout(() => n.remove(), 4200); }
 async function busy(b: HTMLButtonElement, label: string, action: () => Promise<void>, target?: HTMLElement): Promise<void> { const nodes = [...b.childNodes]; b.disabled = true; b.setAttribute('aria-busy', 'true'); b.replaceChildren(document.createTextNode(label)); if (target) target.textContent = ''; try { await action(); } catch (e) { (target || globalError).textContent = errorText(e); } finally { b.replaceChildren(...nodes); b.disabled = false; b.removeAttribute('aria-busy'); } }
@@ -101,38 +106,86 @@ function navigate(): void {
 }
 
 function renderTasks(): void {
+  repairTaskSelection();
   statsEl = el('div', 'fw-custom-stats');
   const search = input('task-search', query, 'search', '搜索题目、描述或来源…'); search.setAttribute('aria-label', '搜索任务'); search.addEventListener('input', () => { query = search.value; renderTaskList(); });
   const sf = select('task-status-filter', { '': '全部状态', ...statusNames }, statusFilter); sf.setAttribute('aria-label', '按任务状态筛选'); sf.addEventListener('change', () => { statusFilter = sf.value; renderTaskList(); });
   const cf = select('task-category-filter', { '': '全部分类', ...categories }, categoryFilter); cf.setAttribute('aria-label', '按任务分类筛选'); cf.addEventListener('change', () => { categoryFilter = cf.value; renderTaskList(); });
   taskListEl = el('div', 'fw-custom-task-list'); taskListEl.setAttribute('aria-label', '任务列表');
-  const list = el('section', 'panel fw-custom-task-panel', el('div', 'panel-header', sectionTitle('题目目录'), el('span', 'help', '最新创建在前')), el('div', 'fw-custom-filters', el('div', 'fw-custom-search', icon('search'), search), el('div', 'fw-custom-filter-row', sf, cf)), taskListEl);
+  const catalogTitle = sectionTitle('题目目录', '最新创建在前'); catalogTitle.querySelector('h2')!.id = 'task-catalog-title'; catalogTitle.querySelector('h2')!.tabIndex = -1;
+  const clear = button('清空题目', () => openTaskDeletionDialog(), 'danger'); clear.id = 'clear-tasks'; clear.setAttribute('aria-describedby', 'clear-tasks-help');
+  const clearHelp = el('p', 'help'); clearHelp.id = 'clear-tasks-help';
+  const list = el('section', 'panel fw-custom-task-panel', el('div', 'panel-header fw-custom-task-catalog-header', catalogTitle, el('div', 'fw-custom-task-catalog-actions', clear, clearHelp)), el('div', 'fw-custom-filters', el('div', 'fw-custom-search', icon('search'), search), el('div', 'fw-custom-filter-row', sf, cf)), taskListEl);
   detailEl = el('section', 'panel fw-custom-task-detail'); detailEl.setAttribute('aria-label', '任务详情');
-  content.append(heading('任务工作台', 'WORKSPACE / 01', '收集题目、追踪执行，并保留可复查的研究记录。', button('新增任务', () => openTaskDialog(), 'primary', 'plus')), statsEl, el('div', 'split-layout', list, detailEl));
+  const create = button('新增任务', () => openTaskDialog(), 'primary', 'plus'); create.id = 'new-task-button';
+  content.append(heading('任务工作台', 'WORKSPACE / 01', '收集题目、追踪执行，并保留可复查的研究记录。', create), statsEl, el('div', 'split-layout', list, detailEl));
   renderStats(); renderTaskList(); renderDetail(); if (selectedTaskId) void loadTaskDetails(selectedTaskId);
 }
 function renderStats(): void { if (!statsEl || !boot) return; const ts = boot.tasks; const values: [string, number, string][] = [['全部题目', ts.length, ''], ['正在处理', ts.filter(t => ['running', 'downloading'].includes(t.status)).length, 'working'], ['待处理 / 需关注', ts.filter(t => ['queued', 'ready', 'needs_input', 'failed'].includes(t.status)).length, 'attention'], ['已完成', ts.filter(t => t.status === 'completed').length, 'done']]; statsEl.replaceChildren(...values.map(([label, n, tone]) => el('div', 'fw-custom-stat', el('span', 'fw-custom-stat-label', label), el('strong', 'mono fw-custom-stat-value' + (tone ? ' fw-custom-' + tone : ''), n)))); }
 function renderTaskList(): void {
+  updateTaskDeletionControls();
   if (!taskListEl || !boot) return; const q = query.toLocaleLowerCase(); const tasks = boot.tasks.filter(t => (!q || (t.title + ' ' + t.description + ' ' + t.sourceUrl).toLocaleLowerCase().includes(q)) && (!statusFilter || t.status === statusFilter) && (!categoryFilter || t.category === categoryFilter));
   if (!tasks.length) { taskListEl.replaceChildren(empty(boot.tasks.length ? '没有匹配的题目' : '目录还是空的', boot.tasks.length ? '调整关键词或筛选条件后重试。' : '从一道题目开始，附件会在创建后排队下载。', button(boot.tasks.length ? '清除筛选' : '新增任务', () => { if (!boot!.tasks.length) openTaskDialog(); else { query = statusFilter = categoryFilter = ''; content.replaceChildren(); renderTasks(); } }, 'secondary', boot.tasks.length ? undefined : 'plus'))); return; }
   replaceContent(taskListEl, ...tasks.map(t => { const row = button('', () => { selectedTaskId = t.id; selectedTab = 'overview'; renderTaskList(); renderDetail(); void loadTaskDetails(t.id); }, 'ghost'); row.id = 'task-row-' + t.id; row.className = 'fw-custom-task-row' + (selectedTaskId === t.id ? ' fw-custom-selected' : ''); row.setAttribute('aria-pressed', String(selectedTaskId === t.id)); const downloaded = t.attachments.reduce((s, a) => s + a.downloadedBytes, 0), total = t.attachments.reduce((s, a) => s + a.totalBytes, 0); const percent = total > 0 ? Math.min(100, Math.round(downloaded / total * 100)) : null; row.append(el('div', 'fw-custom-task-row-top', el('span', 'fw-custom-task-category mono', categories[t.category]), badge(t.status)), el('strong', 'fw-custom-task-title', t.title), el('p', 'fw-custom-task-excerpt', t.resultSummary || t.error || t.description || '暂无题目描述'), el('div', 'fw-custom-task-row-meta', el('span', '', t.attachments.length ? t.attachments.length + ' 个附件' + (t.status === 'downloading' && percent !== null ? ' · ' + percent + '%' : '') : '无附件'), el('time', 'mono', date(t.createdAt)))); return row; }));
 }
 async function loadTaskDetails(id: string): Promise<void> {
-  const request = ++taskRequest;
-  try { const [task, events, files] = await Promise.all([api<TaskRecord>(taskPath(id)), api<TaskEvent[]>(taskPath(id, '/events')), api<Artifact[]>(taskPath(id, '/files'))]); if (boot) { const i = boot.tasks.findIndex(t => t.id === id); if (i >= 0) boot.tasks[i] = task; } taskData.set(id, { events, files, loaded: true }); if (request === taskRequest && selectedTaskId === id && page === 'tasks') { renderStats(); renderTaskList(); renderDetail(); } }
-  catch (e) { taskData.set(id, { events: taskData.get(id)?.events || [], files: taskData.get(id)?.files || [], loaded: true, error: errorText(e) }); if (request === taskRequest && selectedTaskId === id && page === 'tasks') renderDetail(); }
+  if (!taskExists(id)) return;
+  taskDetailController?.abort(); const controller = new AbortController(), request = ++taskRequest; taskDetailController = controller;
+  try {
+    const [task, events, files] = await Promise.all([api<TaskRecord>(taskPath(id), 'GET', undefined, controller.signal), api<TaskEvent[]>(taskPath(id, '/events'), 'GET', undefined, controller.signal), api<Artifact[]>(taskPath(id, '/files'), 'GET', undefined, controller.signal)]);
+    if (request !== taskRequest || !taskExists(id)) return;
+    const i = boot!.tasks.findIndex(t => t.id === id); boot!.tasks[i] = task; taskData.set(id, { events, files, loaded: true });
+    if (selectedTaskId === id && page === 'tasks') { renderStats(); renderTaskList(); renderDetail(); }
+  } catch (e) {
+    if (controller.signal.aborted || request !== taskRequest || !taskExists(id)) return;
+    if (e instanceof ApiError && e.status === 404) {
+      ++tasksRefreshRequest; applyTaskList(boot!.tasks.filter(t => t.id !== id));
+      if (page === 'tasks') { renderStats(); renderTaskList(); renderDetail(); }
+      await refreshTasks(); return;
+    }
+    taskData.set(id, { events: taskData.get(id)?.events || [], files: taskData.get(id)?.files || [], loaded: true, error: errorText(e) });
+    if (selectedTaskId === id && page === 'tasks') renderDetail();
+  } finally { if (taskDetailController === controller) taskDetailController = null; }
+}
+function taskExists(id: string): boolean { return boot?.tasks.some(t => t.id === id) ?? false; }
+function forgetTaskCaches(ids: Iterable<string>): void {
+  for (const id of ids) { taskData.delete(id); shellGrants.delete(id); targetChecksPending.delete(id); targetCheckErrors.delete(id); promptRoles.delete(id); prompts.delete(id); previews.delete(id); writeups.delete(id); }
+}
+function repairTaskSelection(): void {
+  if (!selectedTaskId || taskExists(selectedTaskId)) return;
+  selectedTaskId = boot?.tasks[0]?.id ?? null; selectedTab = 'overview'; ++taskRequest; taskDetailController?.abort();
+}
+function applyTaskList(tasks: TaskRecord[]): void {
+  if (!boot) return; const ids = new Set(tasks.map(t => t.id)); forgetTaskCaches(boot.tasks.filter(t => !ids.has(t.id)).map(t => t.id)); boot.tasks = tasks; repairTaskSelection(); updateTaskDeletionControls();
+}
+function taskDeletionBlockReason(task: TaskRecord): string {
+  if (targetChecksPending.has(task.id)) return '正在检查远程连通性，结束后可删除。';
+  return ['queued', 'running', 'downloading'].includes(task.status) ? '题目正在排队、运行或下载，结束后可删除。' : '';
+}
+function updateTaskDeletionControls(): void {
+  const clear = document.getElementById('clear-tasks') as HTMLButtonElement | null, help = document.getElementById('clear-tasks-help');
+  const anyBusy = boot?.tasks.some(t => !!taskDeletionBlockReason(t)) ?? false;
+  if (clear) clear.disabled = !boot?.tasks.length || anyBusy || deletionRequestPending;
+  if (help) { help.textContent = anyBusy ? '有题目正在排队、运行、下载或检查，结束后可清空。' : ''; help.hidden = !anyBusy; }
+  const t = selectedTask();
+  if (t) { const remove = document.getElementById('delete-task-' + t.id) as HTMLButtonElement | null, reason = taskDeletionBlockReason(t), note = document.getElementById('delete-task-help-' + t.id); if (remove) remove.disabled = !!reason || deletionRequestPending; if (note) { note.textContent = reason; note.hidden = !reason; } }
+  updateDeletionDialog?.();
 }
 function selectedTask(): TaskRecord | undefined { return boot?.tasks.find(t => t.id === selectedTaskId); }
 function renderDetail(): void {
   if (!detailEl) return; const t = selectedTask();
-  if (detailEl.contains(document.activeElement) && (document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLSelectElement)) return;
-  if (!t) { detailEl.replaceChildren(empty('选择一道题目', '从左侧目录打开题目，查看下载、运行记录与产出文件。', button('新增任务', () => openTaskDialog(), 'secondary', 'plus'))); return; }
+  if (t && detailEl.dataset.taskId === t.id && detailEl.contains(document.activeElement) && (document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLSelectElement)) { updateTaskDeletionControls(); return; }
+  if (!t) { delete detailEl.dataset.taskId; detailEl.replaceChildren(empty('选择一道题目', '从左侧目录打开题目，查看下载、运行记录与产出文件。', button('新增任务', () => openTaskDialog(), 'secondary', 'plus'))); return; }
+  detailEl.dataset.taskId = t.id;
   const id = t.id, cache = taskData.get(id), active = ['running', 'downloading'].includes(t.status);
-  const run = button('运行任务', e => busy(e.currentTarget as HTMLButtonElement, '正在提交…', async () => { await api(taskPath(id, '/run'), 'POST', { allowShell: shellGrants.get(id) ?? t.allowShell }); notify('运行请求已提交，请查看任务状态。'); await refreshTasks(); }), 'primary', 'arrow'); run.disabled = active;
-  const cancel = button('取消', e => busy(e.currentTarget as HTMLButtonElement, '取消中…', async () => { await api(taskPath(id, '/cancel'), 'POST', {}); notify('取消请求已提交。'); await refreshTasks(); }), 'secondary'); cancel.disabled = !['queued', 'running', 'downloading'].includes(t.status);
-  const retry = button('重试', e => busy(e.currentTarget as HTMLButtonElement, '提交中…', async () => { await api(taskPath(id, '/retry'), 'POST', {}); notify('重试请求已提交。'); await refreshTasks(); }), 'ghost', 'refresh'); retry.disabled = active || (shellGrants.has(id) && shellGrants.get(id) !== t.allowShell);
-  const top = el('header', 'fw-custom-detail-header', el('div', 'fw-custom-detail-meta', el('span', 'mono', categories[t.category]), el('span', '', difficulties[t.difficulty] || '待评估'), badge(t.status)), el('h2', 'fw-custom-detail-title', t.title), el('div', 'fw-custom-detail-id mono', id + ' · ' + date(t.createdAt)), el('div', 'fw-custom-actions', run, cancel, retry));
-  const shellCheck = checkbox('shell-' + id, '仅为此任务授权 Shell', shellGrants.get(id) ?? t.allowShell, '默认关闭。运行目录不是沙箱；授权后可按当前用户权限执行命令。调整后点击“运行任务”生效，重试沿用已保存权限。'); const shellInput = shellCheck.querySelector('input')!; shellInput.disabled = t.status === 'running'; shellInput.addEventListener('change', () => { shellGrants.set(id, shellInput.checked); retry.disabled = active || shellInput.checked !== t.allowShell; });
+  const hasTargets = (t.targetUrls ?? []).length > 0;
+  const run = button(hasTargets ? '运行 Agent 测试' : '运行任务', e => busy(e.currentTarget as HTMLButtonElement, '正在提交…', async () => { await api(taskPath(id, '/run'), 'POST', { allowShell: shellGrants.get(id) ?? t.allowShell }); notify('运行请求已提交，请查看任务状态。'); await refreshTasks(); }), 'primary', 'arrow'); run.disabled = active || targetChecksPending.has(id);
+  const cancel = button('取消', e => busy(e.currentTarget as HTMLButtonElement, '取消中…', async () => { await api(taskPath(id, '/cancel'), 'POST', {}); notify('取消请求已提交。'); await refreshTasks(); }), 'secondary'); cancel.disabled = !targetChecksPending.has(id) && !['queued', 'running', 'downloading'].includes(t.status);
+  const retry = button('重试', e => busy(e.currentTarget as HTMLButtonElement, '提交中…', async () => { await api(taskPath(id, '/retry'), 'POST', {}); notify('重试请求已提交。'); await refreshTasks(); }), 'ghost', 'refresh'); retry.disabled = active || targetChecksPending.has(id) || (shellGrants.has(id) && shellGrants.get(id) !== t.allowShell);
+  const remove = button('删除题目', () => openTaskDeletionDialog(id), 'danger'); remove.id = 'delete-task-' + id; remove.disabled = !!taskDeletionBlockReason(t) || deletionRequestPending; remove.setAttribute('aria-describedby', 'delete-task-help-' + id);
+  const deleteHelp = el('p', 'help fw-custom-delete-help', taskDeletionBlockReason(t)); deleteHelp.id = 'delete-task-help-' + id; deleteHelp.hidden = !deleteHelp.textContent;
+  const top = el('header', 'fw-custom-detail-header', el('div', 'fw-custom-detail-meta', el('span', 'mono', categories[t.category]), el('span', '', difficulties[t.difficulty] || '待评估'), badge(t.status)), el('h2', 'fw-custom-detail-title', t.title), el('div', 'fw-custom-detail-id mono', id + ' · ' + date(t.createdAt)), el('div', 'fw-custom-actions', run, cancel, retry, remove), deleteHelp);
+  const shellCheck = checkbox('shell-' + id, '仅为此任务授权 Shell', shellGrants.get(id) ?? t.allowShell, '默认关闭。运行目录不是沙箱；授权后可按当前用户权限执行命令。' + (hasTargets ? ' Agent 进一步发送网络请求需要此授权；关闭时分析题面与已保存的检查记录。' : '') + ' 调整后点击上方运行按钮生效，重试沿用已保存权限。'); const shellInput = shellCheck.querySelector('input')!; shellInput.disabled = t.status === 'running'; shellInput.addEventListener('change', () => { shellGrants.set(id, shellInput.checked); retry.disabled = active || targetChecksPending.has(id) || shellInput.checked !== t.allowShell; });
   const tabs = el('div', 'fw-custom-tabs'); tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', '任务详情视图');
   for (const [key, label] of [['overview', '题目信息'], ['events', '事件记录' + (cache?.loaded ? ' · ' + cache.events.length : '')], ['files', '文件' + (cache?.loaded ? ' · ' + cache.files.length : '')], ['prompt', 'Prompt'], ['writeup', 'WP']]) { const b = button(label, () => { selectedTab = key as Tab; renderDetail(); }, 'ghost'); b.className = 'fw-custom-tab'; b.id = 'tab-' + key; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(selectedTab === key)); b.setAttribute('aria-controls', 'task-tab-panel'); b.tabIndex = selectedTab === key ? 0 : -1; b.addEventListener('keydown', e => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) { e.preventDefault(); const list = [...tabs.querySelectorAll<HTMLButtonElement>('[role=tab]')], i = list.indexOf(b), next = e.key === 'Home' ? 0 : e.key === 'End' ? list.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + list.length) % list.length; list[next].click(); document.getElementById(list[next].id)?.focus(); } }); tabs.append(b); }
   const body = el('div', 'panel-body fw-custom-detail-body'); body.id = 'task-tab-panel'; body.setAttribute('role', 'tabpanel'); body.setAttribute('aria-labelledby', 'tab-' + selectedTab); body.tabIndex = 0;
@@ -201,6 +254,7 @@ function renderOverview(body: HTMLElement, t: TaskRecord): void {
   if (t.sourceUrl) body.append(el('div', 'fw-custom-source', el('span', 'help', '来源'), safeLink(t.sourceUrl)));
   if (t.difficultyReason) body.append(el('p', 'help', '难度评估（未验证）：' + t.difficultyReason));
   if (t.resultSummary) body.append(el('div', 'fw-custom-result', el('h3', '', '执行摘要'), el('div', 'fw-custom-description fw-custom-result-text', compactOutput(t.resultSummary))));
+  renderRemoteTargets(body, t);
   const download = button('重试 / 续传', e => busy(e.currentTarget as HTMLButtonElement, '正在排队…', async () => { await api(taskPath(t.id, '/download'), 'POST', {}); notify('附件下载已重新排队。'); await refreshTasks(); }), 'ghost', 'refresh'); download.disabled = ['downloading', 'running'].includes(t.status);
   const check = button('检查本地附件', e => busy(e.currentTarget as HTMLButtonElement, '正在检查…', async () => { const task = await api<TaskRecord>(taskPath(t.id, '/check-files'), 'POST', {}); const i = boot!.tasks.findIndex(x => x.id === task.id); if (i >= 0) boot!.tasks[i] = task; notify('本地附件检查已完成，请查看附件状态。'); renderStats(); renderTaskList(); renderDetail(); await loadTaskDetails(t.id); }), 'ghost'); check.disabled = ['downloading', 'running'].includes(t.status);
   body.append(el('div', 'fw-custom-section-heading fw-custom-section-gap', el('h3', '', '附件 · ' + t.attachments.length), t.attachments.length ? el('div', 'fw-custom-actions', download, check) : null));
@@ -211,6 +265,31 @@ function renderOverview(body: HTMLElement, t: TaskRecord): void {
     body.append(el('div', 'fw-custom-attachment', el('div', 'fw-custom-attachment-name', icon('file'), el('strong', '', a.fileName), badge(a.status)), p, el('div', 'fw-custom-attachment-meta mono', bytes(a.downloadedBytes) + ' / ' + (a.totalBytes > 0 ? bytes(a.totalBytes) : '大小未知'), el('span', '', a.status === 'downloading' ? bytes(a.speedBps) + '/s · ' + a.connections + ' 连接' : '')), a.error ? el('p', 'field-error', a.error) : null));
   }
   body.append(el('dl', 'fw-custom-metadata fw-custom-section-gap', el('div', '', el('dt', '', '任务目录'), el('dd', 'mono', t.workspacePath || '创建目录后显示')), el('div', '', el('dt', '', '执行模型'), el('dd', '', boot?.models.find(m => m.id === t.modelId)?.name || '尚未选择')), el('div', '', el('dt', '', '费用记录'), el('dd', 'mono', '—'))));
+}
+function renderRemoteTargets(body: HTMLElement, t: TaskRecord): void {
+  const urls = t.targetUrls ?? []; if (!urls.length) return;
+  const pending = targetChecksPending.has(t.id), section = el('section', 'fw-custom-remote-targets fw-custom-section-gap'), error = el('p', 'field-error', targetCheckErrors.get(t.id) || '');
+  section.setAttribute('aria-labelledby', 'remote-targets-' + t.id); error.setAttribute('role', 'alert');
+  const check = button(pending ? '正在检查…' : '测试连通性', () => checkRemoteTargets(t.id), 'secondary', 'refresh'); check.id = 'check-targets-' + t.id; check.disabled = pending || ['queued', 'running', 'downloading'].includes(t.status); if (pending) check.setAttribute('aria-busy', 'true');
+  const title = el('h3', '', '远程实例 · ' + urls.length); title.id = 'remote-targets-' + t.id;
+  section.append(el('div', 'fw-custom-section-heading', title, check), el('p', 'help', '检查会发送有时限的 HTTP HEAD 请求；服务不支持时尝试 GET。收到 HTTP 响应表示可达，4xx / 5xx 仍会显示原始状态码；不代表题目已解出。'));
+  const list = el('ul', 'fw-custom-target-list');
+  for (const url of urls) {
+    const result = (t.targetChecks ?? []).find(item => item.url === url), state = result ? result.reachable ? '可达' : '未连通' : '未检查', stateClass = result ? result.reachable ? 'success' : 'danger' : 'neutral';
+    const meta = el('div', 'fw-custom-target-meta', el('span', 'status status-' + stateClass, state), result?.statusCode !== undefined ? el('span', 'mono', 'HTTP ' + result.statusCode) : null, result ? el('span', 'mono', result.latencyMs + ' ms') : null, result ? el('time', '', date(result.checkedAt)) : null);
+    const item = el('li', 'fw-custom-target', safeLink(url), meta);
+    if (result?.error) item.append(el('p', 'field-error', result.error));
+    if (result?.redirectUrl) item.append(el('div', 'fw-custom-target-redirect', el('span', 'help', '重定向地址'), safeLink(result.redirectUrl)));
+    list.append(item);
+  }
+  section.append(list, error, el('p', 'help fw-custom-target-agent-note', '先检查连通性，再点击上方“运行 Agent 测试”。Agent 会结合已保存的检查记录分析；进一步网络测试需要为此任务授权 Shell，并按配置调用模型。'));
+  body.append(section);
+}
+async function checkRemoteTargets(id: string): Promise<void> {
+  if (targetChecksPending.has(id)) return; targetChecksPending.add(id); targetCheckErrors.delete(id); renderDetail();
+  try { await api(taskPath(id, '/check-targets'), 'POST', {}); notify('连通性检查已完成，请查看各地址的结果。'); await loadTaskDetails(id); }
+  catch (error) { targetCheckErrors.set(id, errorText(error)); }
+  finally { targetChecksPending.delete(id); if (selectedTaskId === id && page === 'tasks') renderDetail(); }
 }
 type ToolTrace = { name: string; startAt: string; endAt?: string; state: 'running' | 'ok' | 'error' };
 type EventRow = { kind: 'event'; event: TaskEvent } | { kind: 'tools'; rows: ToolTrace[] };
@@ -299,21 +378,106 @@ function renderPrompt(body: HTMLElement, t: TaskRecord): void {
 }
 function renderWriteup(body: HTMLElement, t: TaskRecord): void {
   const text = writeups.get(t.id), existing = taskData.get(t.id)?.files.find(f => f.path.replace(/\\/g, '/') === 'writeup.md');
-  body.append(el('div', 'fw-custom-section-heading', el('h3', '', '研究记录 / Write-up'), button('生成 WP', e => busy(e.currentTarget as HTMLButtonElement, '正在生成…', async () => { const result = await api<{ path: string }>(taskPath(t.id, '/writeup'), 'POST', {}); writeups.set(t.id, await readFile(t.id, result.path)); notify('WP 已根据现有记录生成。'); await loadTaskDetails(t.id); renderDetail(); }), 'secondary')), el('p', 'help', '根据已有文件与事件整理。未完成的任务也可生成记录；内容不代表已解出题目。'));
+  const generate = button('生成 WP', e => busy(e.currentTarget as HTMLButtonElement, '正在生成…', async () => { const result = await api<{ path: string }>(taskPath(t.id, '/writeup'), 'POST', {}); writeups.set(t.id, await readFile(t.id, result.path)); notify('WP 已根据现有记录生成。'); await loadTaskDetails(t.id); renderDetail(); }), 'secondary'); generate.disabled = t.status === 'running' || targetChecksPending.has(t.id);
+  body.append(el('div', 'fw-custom-section-heading', el('h3', '', '研究记录 / Write-up'), generate), el('p', 'help', '根据已有文件与事件整理。未完成的任务也可生成记录；内容不代表已解出题目。'));
   if (text !== undefined) body.append(el('div', 'fw-custom-actions fw-custom-section-gap', downloadLink(t.id, 'writeup.md')), el('pre', 'fw-custom-writeup', text));
   else if (existing) body.append(empty('已有 WP 文件', '打开查看本地保存的研究记录。', button('查看 WP', e => busy(e.currentTarget as HTMLButtonElement, '读取中…', async () => { writeups.set(t.id, await readFile(t.id, existing.path, existing.size)); renderDetail(); }), 'secondary')));
   else body.append(empty('尚未生成 WP', '开始执行后可整理研究过程，也可先保存已有题目信息。'));
 }
+function openTaskDeletionDialog(id?: string): void {
+  if (!boot || deletionRequestPending) return;
+  const task = id ? boot.tasks.find(t => t.id === id) : undefined;
+  if (id && (!task || taskDeletionBlockReason(task))) return;
+  if (!id && (!boot.tasks.length || boot.tasks.some(t => !!taskDeletionBlockReason(t)))) return;
+  const snapshot = (task ? [task] : boot.tasks).map(t => ({ id: t.id, title: t.title, workspacePath: t.workspacePath }));
+  let remainingIds = snapshot.map(t => t.id), submitting = false, completed = false, deletedCount = 0;
+  const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null, openerId = opener?.id;
+  modal?.remove(); const current = el('dialog', 'dialog'); modal = current; current.id = 'task-deletion-dialog'; current.setAttribute('aria-labelledby', 'task-deletion-title'); current.setAttribute('aria-describedby', 'task-deletion-scope task-deletion-consequences');
+  const form = el('form', 'fw-custom-dialog-form'), title = el('h2', '', task ? '删除题目' : '清空题目'); title.id = 'task-deletion-title';
+  const close = button('关闭', () => { if (!submitting) current.close(); }, 'ghost', 'close'); close.setAttribute('aria-label', '关闭删除确认');
+  const cancel = button('取消', () => { if (!submitting) current.close(); }, 'secondary'); cancel.id = 'cancel-task-deletion';
+  const submit = button(task ? '确认删除题目' : '确认清空题目', () => undefined, 'danger'); submit.type = 'submit'; submit.id = 'confirm-task-deletion';
+  const scope = el('p', '', task ? '将删除以下题目：' : '全部 ' + snapshot.length + ' 道，包含筛选外题目。'); scope.id = 'task-deletion-scope';
+  const consequences = el('p', 'help', '删除题目记录、事件和附件请求信息后不可撤销。默认保留本地题目文件。'); consequences.id = 'task-deletion-consequences';
+  const details = el('div', 'fw-custom-deletion-content', scope);
+  if (task) details.append(el('div', 'field', el('span', 'help', '题目名称'), el('strong', 'fw-custom-deletion-name', snapshot[0].title)), el('div', 'field', el('span', 'help', '本地题目目录'), el('p', 'help mono', snapshot[0].workspacePath || '未设置本地目录')));
+  else details.append(el('p', 'help', '确认范围已固定。打开此窗口后新建或导入的题目会保留。'));
+  details.append(consequences);
+  const deleteFiles = checkbox('deleteTaskFiles', '同时删除本地题目文件（不可恢复）', false, task ? '勾选后删除上方题目目录及其中全部文件。' : '勾选后删除此次确认范围中每道题目的本地目录及其中全部文件。');
+  const filesInput = deleteFiles.querySelector('input')!; details.append(deleteFiles);
+  const confirmation = task ? null : input('clearTaskConfirmation', '', 'text', '输入“清空”');
+  if (confirmation) { confirmation.autocomplete = 'off'; confirmation.spellcheck = false; confirmation.required = true; details.append(field('输入“清空”以确认', confirmation, '仅在确认文字完全一致后允许提交。')); }
+  const blocked = el('p', 'help'); blocked.id = 'task-deletion-blocked'; blocked.setAttribute('role', 'status');
+  const err = formError(); err.id = 'task-deletion-error';
+  function blockedReason(): string {
+    if (!remainingIds.length) return '此次确认范围中的题目记录已全部删除。';
+    if (remainingIds.some(taskId => !taskExists(taskId))) return '确认范围中有题目已被其他窗口删除，请取消后重新打开确认。';
+    return remainingIds.some(taskId => { const latest = boot?.tasks.find(t => t.id === taskId); return latest && !!taskDeletionBlockReason(latest); }) ? '有题目正在排队、运行、下载或检查，结束后可删除。' : '';
+  }
+  function update(): void {
+    const reason = blockedReason(); blocked.textContent = reason; blocked.hidden = !reason;
+    submit.disabled = submitting || !!reason || (!!confirmation && confirmation.value !== '清空');
+    submit.textContent = submitting ? '正在删除…' : deletedCount && remainingIds.length ? '重试删除剩余 ' + remainingIds.length + ' 道' : task ? '确认删除题目' : '确认清空题目';
+    close.disabled = cancel.disabled = filesInput.disabled = submitting; if (confirmation) confirmation.disabled = submitting;
+    cancel.textContent = remainingIds.length ? '取消' : '关闭';
+    if (submitting) { submit.setAttribute('aria-busy', 'true'); current.setAttribute('aria-busy', 'true'); } else { submit.removeAttribute('aria-busy'); current.removeAttribute('aria-busy'); }
+  }
+  async function removeTasks(): Promise<void> {
+    if (submitting || submit.disabled) return;
+    const requestedIds = [...remainingIds], deleteLocalFiles = filesInput.checked; submitting = deletionRequestPending = true; err.textContent = ''; updateTaskDeletionControls();
+    let result: TaskDeletionResult | null = null;
+    try {
+      const response = await fetch(task ? taskPath(snapshot[0].id) : '/api/tasks/clear', { method: task ? 'DELETE' : 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(task ? { deleteFiles: deleteLocalFiles } : { taskIds: requestedIds, deleteFiles: deleteLocalFiles }) });
+      result = await response.json().catch(() => null) as TaskDeletionResult | null;
+      const deletedIds = Array.isArray(result?.deletedIds) ? [...new Set(result.deletedIds.filter(taskId => typeof taskId === 'string' && requestedIds.includes(taskId)))] : [];
+      if (deletedIds.length) {
+        const deleted = new Set(deletedIds); deletedCount += deletedIds.length; remainingIds = remainingIds.filter(taskId => !deleted.has(taskId)); ++tasksRefreshRequest;
+        forgetTaskCaches(deletedIds); if (boot) applyTaskList(boot.tasks.filter(t => !deleted.has(t.id)));
+        if (page === 'tasks') { renderStats(); renderTaskList(); renderDetail(); }
+      }
+      if (!response.ok || !result?.ok) {
+        const message = result?.error || '删除请求未完成（' + response.status + '），请重试。';
+        err.textContent = result?.partial || deletedIds.length ? '此次确认已删除 ' + deletedCount + ' 道，剩余 ' + remainingIds.length + ' 道未删除。' + message : message;
+        try { await refreshTasks(); } catch { err.textContent += ' 目录同步未完成，请稍后刷新。'; }
+        return;
+      }
+      if (remainingIds.length) throw new Error('服务未确认全部题目已删除，请检查目录后重试。');
+      completed = true;
+      try { await refreshTasks(); } catch { globalError.textContent = '题目已删除，目录同步未完成，请稍后刷新。'; }
+    } catch (e) { err.textContent = errorText(e); }
+    finally {
+      submitting = deletionRequestPending = false; updateTaskDeletionControls();
+      if (completed) { current.close(); notify('已删除 ' + deletedCount + ' 道题目' + (result?.filesDeleted ? '及本地文件。' : '，本地文件已保留。')); }
+    }
+  }
+  updateDeletionDialog = update; confirmation?.addEventListener('input', update);
+  form.addEventListener('submit', e => { e.preventDefault(); void removeTasks(); });
+  current.addEventListener('cancel', e => { if (submitting) e.preventDefault(); });
+  current.addEventListener('close', () => {
+    current.remove(); if (modal === current) modal = null; if (updateDeletionDialog === update) updateDeletionDialog = null;
+    const previous = openerId ? document.getElementById(openerId) : opener;
+    const target = completed ? (selectedTaskId ? document.getElementById('task-row-' + selectedTaskId) : document.getElementById('new-task-button')) : previous;
+    const available = target?.isConnected && !(target instanceof HTMLButtonElement && target.disabled) ? target : document.getElementById('task-catalog-title') || main;
+    available.focus({ preventScroll: true });
+  });
+  form.append(el('header', 'fw-custom-dialog-header', title, close), details, blocked, err, el('footer', 'fw-custom-dialog-footer', cancel, submit));
+  current.append(form); document.body.append(current); update(); current.showModal(); (confirmation || cancel).focus();
+}
 function openTaskDialog(): void {
+  if (deletionRequestPending) return;
   modal?.remove(); modal = el('dialog', 'dialog'); modal.setAttribute('aria-labelledby', 'new-task-title'); const form = el('form', 'fw-custom-dialog-form'), err = formError();
   const title = input('title', '', 'text', '输入题目名称'); title.required = true; title.maxLength = 240;
   const description = el('textarea', 'textarea'); description.id = 'field-description'; description.name = 'description'; description.rows = 6; description.placeholder = '保留完整题面、目标与已知条件…';
   const source = input('sourceUrl', '', 'url', 'https://'), attachments = el('textarea', 'textarea mono'); attachments.name = 'attachments'; attachments.id = 'field-attachments'; attachments.rows = 3; attachments.placeholder = '每行粘贴一个附件下载 URL';
+  const targets = el('textarea', 'textarea mono'); targets.name = 'targetUrls'; targets.id = 'field-targetUrls'; targets.rows = 3; targets.placeholder = 'https://实例地址:端口/\n每行填写一个 HTTP / HTTPS 远程目标';
+  const targetField = field('远程目标 URL', targets, '每行一个，最多 16 个。填写题目提供的实例地址，创建后可手动检查连通性。', true), targetError = formError(); targetError.id = targets.id + '-error'; targetField.append(targetError); targets.setAttribute('aria-describedby', targets.id + '-help ' + targetError.id);
+  targets.addEventListener('input', () => { targetError.textContent = ''; targets.removeAttribute('aria-invalid'); });
   const close = button('关闭', () => modal?.close(), 'ghost', 'close'); close.setAttribute('aria-label', '关闭新增任务');
   const submit = button('创建任务', () => undefined, 'primary', 'plus'); submit.type = 'submit'; const titleEl = el('h2', '', '新增任务'); titleEl.id = 'new-task-title';
-  form.append(el('header', 'fw-custom-dialog-header', el('div', '', el('p', 'fw-custom-eyebrow', 'NEW TASK'), titleEl), close), el('div', 'form-grid', field('题目名称 *', title, undefined, true), field('题目描述', description, undefined, true), field('来源 URL', source, undefined, true), field('分类', select('category', categories, 'auto')), field('难度', select('difficulty', difficulties, 'unknown')), field('附件 URL', attachments, '每行一个 HTTP / HTTPS 下载链接。创建后自动排队下载。', true), checkbox('autoRun', '下载完成后自动运行', false, '需先配置常规模型。关闭时，题目将等待手动运行。'), checkbox('allowShell', '为此任务授权 Shell', false, '默认关闭。运行目录不是沙箱；授权后可按当前用户权限执行命令。')), err, el('footer', 'fw-custom-dialog-footer', button('取消', () => modal?.close(), 'secondary'), submit));
+  form.append(el('header', 'fw-custom-dialog-header', el('div', '', el('p', 'fw-custom-eyebrow', 'NEW TASK'), titleEl), close), el('div', 'form-grid', field('题目名称 *', title, undefined, true), field('题目描述', description, undefined, true), field('来源 URL', source, undefined, true), field('分类', select('category', categories, 'auto')), field('难度', select('difficulty', difficulties, 'unknown')), targetField, field('附件 URL', attachments, '每行一个 HTTP / HTTPS 下载链接。创建后自动排队下载。', true), checkbox('autoRun', '下载完成后自动开始解题', true, '需先配置常规模型。关闭时，题目将等待手动运行。'), checkbox('allowShell', '为此任务授权 Shell', false, '默认关闭。运行目录不是沙箱；授权后可按当前用户权限执行命令。Agent 进一步发送网络请求需要此授权。')), err, el('footer', 'fw-custom-dialog-footer', button('取消', () => modal?.close(), 'secondary'), submit));
   form.addEventListener('submit', e => { e.preventDefault(); if (!form.reportValidity()) return; void busy(submit, '正在创建…', async () => { const data = new FormData(form), urls = String(data.get('attachments') || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean); for (const url of urls) { let u: URL; try { u = new URL(url); } catch { throw new Error('附件 URL 无效：' + url); } if (!['http:', 'https:'].includes(u.protocol)) throw new Error('附件 URL 仅支持 HTTP 或 HTTPS。'); }
-    const payload: TaskInput = { title: String(data.get('title')).trim(), description: String(data.get('description') || ''), sourceUrl: String(data.get('sourceUrl') || ''), category: data.get('category') as Category, difficulty: data.get('difficulty') as TaskInput['difficulty'], attachments: urls.map(url => ({ url })), autoRun: data.has('autoRun'), allowShell: data.has('allowShell') }; if (!payload.title) throw new Error('请输入题目名称。'); const result = await api<TaskRecord>('/api/tasks', 'POST', payload); selectedTaskId = result.id; selectedTab = 'overview'; boot!.tasks = [result, ...boot!.tasks.filter(t => t.id !== result.id)]; modal?.close(); if (page !== 'tasks') location.hash = 'tasks'; else { renderStats(); renderTaskList(); renderDetail(); void loadTaskDetails(result.id); } notify('题目已创建。'); }, err); });
+    let targetUrls: string[]; try { targetUrls = [...new Set(String(data.get('targetUrls') || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean).map(value => { let url: URL; try { url = new URL(value); } catch { throw new Error('远程目标 URL 无效：' + value); } if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('远程目标仅支持不含账号密码的 HTTP / HTTPS URL。'); return url.href; }))]; if (targetUrls.length > 16) throw new Error('单个任务最多添加 16 个远程目标。'); } catch (error) { targetError.textContent = errorText(error); targets.setAttribute('aria-invalid', 'true'); targets.focus(); return; }
+    const payload: TaskInput = { title: String(data.get('title')).trim(), description: String(data.get('description') || ''), sourceUrl: String(data.get('sourceUrl') || ''), category: data.get('category') as Category, difficulty: data.get('difficulty') as TaskInput['difficulty'], targetUrls, attachments: urls.map(url => ({ url })), autoRun: data.has('autoRun'), allowShell: data.has('allowShell') }; if (!payload.title) throw new Error('请输入题目名称。'); const result = await api<TaskRecord>('/api/tasks', 'POST', payload); selectedTaskId = result.id; selectedTab = 'overview'; boot!.tasks = [result, ...boot!.tasks.filter(t => t.id !== result.id)]; modal?.close(); if (page !== 'tasks') location.hash = 'tasks'; else { renderStats(); renderTaskList(); renderDetail(); void loadTaskDetails(result.id); } notify('题目已创建。'); }, err); });
   modal.append(form); const current = modal; modal.addEventListener('close', () => { current.remove(); if (modal === current) modal = null; }); document.body.append(modal); modal.showModal(); title.focus();
 }
 
@@ -384,10 +548,12 @@ function renderModelEditor(): void {
   const priceIn = (m as (ModelConfig & { inputPricePerMillion?: number }) | undefined)?.inputPricePerMillion, priceOut = (m as (ModelConfig & { outputPricePerMillion?: number }) | undefined)?.outputPricePerMillion;
   advancedGrid.append(field('输入价格（USD / 百万 token）', numeric('inputPricePerMillion', priceIn ?? '', 0, undefined, 'any', false), '可选；留空表示未知。'), field('输出价格（USD / 百万 token）', numeric('outputPricePerMillion', priceOut ?? '', 0, undefined, 'any', false), '用于费用估计，请按供应商价格填写。'));
   const advanced = el('details', 'fw-custom-model-advanced', el('summary', '', el('span', 'fw-custom-model-advanced-title', '高级配置'), el('span', 'help', '并发、能力与费用')), el('div', 'fw-custom-model-advanced-body', advancedGrid));
+  const routingLink = el('a', 'fw-custom-link', '打开模型路由'); routingLink.href = '#routing';
+  const routingHelp = el('p', 'help', '主要执行：' + (boot.models.find(model => model.id === boot!.routing.primaryModelId)?.name || '尚未指定') + '。未指定时，唯一启用且支持工具调用的模型会自动关联；多个可执行模型需要手动选择。 ', routingLink); routingHelp.id = 'model-routing-help';
   const testResult = el('div', 'fw-custom-test-result'); testResult.setAttribute('aria-live', 'polite');
   const test = (tools: boolean) => button(tools ? '测试工具调用' : '测试连接', e => busy(e.currentTarget as HTMLButtonElement, '正在测试…', async () => { if (!m) return; const result = await api<ModelTestResult>(modelPath(m.id, '/test'), 'POST', { tools }); tests.set(m.id, result); renderTestResult(testResult, result); }, err), 'secondary');
   const connection = test(false), tools = test(true); connection.disabled = tools.disabled = !m; if (m && tests.has(m.id)) renderTestResult(testResult, tests.get(m.id)!); else testResult.append(el('span', 'help', '未验证'));
-  form.append(el('header', 'panel-header fw-custom-model-editor-header', sectionTitle(m ? m.name : '新增模型', m ? '独立配置' : '填入连接信息即可开始'), el('div', 'fw-custom-model-header-actions', enabled, headerActions)), el('div', 'panel-body fw-custom-model-form-body', connectionSection, limitsSection, advanced, err), el('footer', 'fw-custom-model-save-bar', dirty, submit), el('section', 'fw-custom-test-section fw-custom-model-test-section', el('div', 'fw-custom-model-test-header', el('h3', '', '连接验证'), el('div', 'fw-custom-actions', connection, tools)), el('p', 'help', '向已保存的模型发送真实请求，会消耗少量 token。请先保存修改。'), testResult));
+  form.append(el('header', 'panel-header fw-custom-model-editor-header', sectionTitle(m ? m.name : '新增模型', m ? '独立配置' : '填入连接信息即可开始'), el('div', 'fw-custom-model-header-actions', enabled, headerActions)), el('div', 'panel-body fw-custom-model-form-body', connectionSection, limitsSection, advanced, routingHelp, err), el('footer', 'fw-custom-model-save-bar', dirty, submit), el('section', 'fw-custom-test-section fw-custom-model-test-section', el('div', 'fw-custom-model-test-header', el('h3', '', '连接验证'), el('div', 'fw-custom-actions', connection, tools)), el('p', 'help', '向已保存的模型发送真实请求，会消耗少量 token。请先保存修改。'), testResult));
   form.addEventListener('invalid', event => { const target = event.target; if (target instanceof HTMLElement) { const details = target.closest('details'); if (details instanceof HTMLDetailsElement) details.open = true; } }, true);
   const initialModelFields = JSON.stringify([...new FormData(form).entries()]);
   const markModelDirty = (event: Event): void => {
@@ -400,7 +566,7 @@ function renderModelEditor(): void {
   form.addEventListener('input', markModelDirty); form.addEventListener('change', markModelDirty);
   form.addEventListener('submit', e => { e.preventDefault(); if (!form.reportValidity()) return; void busy(submit, '正在保存…', async () => { const d = new FormData(form); const payload: Omit<ModelInput, 'inputPricePerMillion' | 'outputPricePerMillion'> & { inputPricePerMillion?: number | null; outputPricePerMillion?: number | null } = { name: String(d.get('name')).trim(), protocol: d.get('protocol') as ModelInput['protocol'], baseUrl: String(d.get('baseUrl')).trim(), modelId: String(d.get('modelId')).trim(), apiKey: String(d.get('apiKey') || ''), clearApiKey: d.has('clearApiKey'), enabled: d.has('enabled'), concurrency: Number(d.get('concurrency')), timeoutMs: Number(d.get('timeoutMs')), contextWindow: Number(d.get('contextWindow')), maxOutputTokens: Number(d.get('maxOutputTokens')), supportsTools: d.has('supportsTools'), supportsVision: d.has('supportsVision'), tags: String(d.get('tags') || '').split(/[,，]/).map(t => t.trim()).filter(Boolean) };
     for (const price of ['inputPricePerMillion', 'outputPricePerMillion'] as const) { const value = String(d.get(price) || '').trim(); payload[price] = value ? Number(value) : null; }
-    if (!payload.name || !payload.modelId) throw new Error('请填写显示名称与 Model ID。'); const saved = await api<ModelConfig>(m ? modelPath(m.id) : '/api/models', m ? 'PATCH' : 'POST', payload); const i = boot!.models.findIndex(v => v.id === saved.id); if (i >= 0) boot!.models[i] = saved; else boot!.models.unshift(saved); selectedModelId = saved.id; modelDirty = false; renderModelList(); renderModelEditor(); notify('模型配置已保存。'); }, err); });
+    if (!payload.name || !payload.modelId) throw new Error('请填写显示名称与 Model ID。'); const previousPrimary = boot!.routing.primaryModelId, saved = await api<ModelConfig>(m ? modelPath(m.id) : '/api/models', m ? 'PATCH' : 'POST', payload); boot = await api<Bootstrap>('/api/bootstrap'); selectedModelId = saved.id; modelDirty = false; renderModelList(); renderModelEditor(); notify(boot.routing.primaryModelId === saved.id ? previousPrimary === saved.id ? '模型配置已保存，当前用于主要执行。' : '模型配置已保存，已设为主要执行模型。' : boot.routing.primaryModelId ? '模型配置已保存，可在模型路由中调整主要执行模型。' : '模型配置已保存，请到模型路由选择主要执行模型。'); }, err); });
   modelEditorEl.replaceChildren(form);
   catalog.start();
 }

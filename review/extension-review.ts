@@ -18,13 +18,16 @@ const base = 'http://127.0.0.1:' + app.server.port;
 const source = await readFile(join(project, 'extension/popup.js'), 'utf8');
 const popupHtml = await readFile(join(project, 'extension/popup.html'), 'utf8');
 assert.match(popupHtml, /<script\s+type="module"\s+src="popup\.js"/);
-const collectorSource = source.slice(source.indexOf('function collectChallenge()'));
+const collectorSource = (await readFile(join(project, 'extension/collector.js'), 'utf8')).replace('export function', 'function');
+const popupSource = source.replace(/import \{ collectPage \} from '\.\/collector\.js';/, collectorSource);
+const popupCss = await readFile(join(project, 'extension/popup.css'), 'utf8');
+const ctfshowFixture = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>ctf.show list fixture</title><style>:root{--chall-card-bg:#343a40;--chall-card-accepted-bg:#37d63e}.challenge-button{background-color:var(--chall-card-bg);padding:20px;color:white;display:block}.challenge-solved{background-color:var(--chall-card-accepted-bg)!important}</style><main><h1>第一章</h1><button class="challenge-button challenge-solved" value="1"><span class="challenge-name">Base64编码隐藏</span><p>100</p></button><button class="challenge-button" data-solved="true" value="2"><strong>HTTP头注入</strong></button><div data-challenge-id="3"><button class="challenge-button" value="3"><span class="challenge-name">HTTPS中间人攻击</span><a href="/challenges/3">打开</a></button></div><button class="challenge-button" style="background:white;color:black" value="4"><strong>未知状态题目</strong></button><button class="challenge-button challenge-solved" data-solved="false" value="5"><strong>显式未完成优先</strong></button><button class="challenge-button" style="background:#37d63e" value="6"><strong>仅颜色已完成</strong></button><button class="challenge-button" value="3"><strong>重复ID不导入</strong></button><div hidden><button class="challenge-button" value="7">隐藏卡片</button></div></main></html>`;
 const downloadBody = 'fixture attachment from browser capture';
 const fixture = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
   const path = new URL(request.url).pathname;
   if (path === '/files/challenge.txt') return new Response(request.method === 'HEAD' ? null : downloadBody, { headers: { 'Content-Type': 'text/plain', 'Content-Length': String(downloadBody.length) } });
-  if (path === '/ctfd') return new Response('<!doctype html><title>Platform</title><div class="challenge-window" hidden><h2>Hidden challenge</h2><a download href="/files/hidden.txt">hidden</a></div><div class="modal show"><section class="modal-content"><h2 class="challenge-name">Web fixture</h2><span class="challenge-category">Web</span><p id="challenge-text">Inspect this local challenge.</p><input value="do-not-collect"><script type="application/json">hidden-script-text</script><div class="challenge-files"><a href="/files/challenge.txt?ticket=local" download="challenge.txt">attachment</a><a href="/files/challenge.txt?ticket=local">duplicate</a><a href="javascript:alert(1)">unsafe</a><a href="blob:http://localhost/fixture">blob</a></div></section></div>', { headers: { 'Content-Type': 'text/html' } });
-  if (path === '/generic') return new Response('<!doctype html><title>Generic fallback</title><main><h1>Misc fixture</h1><p id="selected">Only this selected sentence.</p><p>Other page content.</p><a download href="/files/challenge.txt">file</a><a href="https://example.invalid/about">ordinary link</a></main>', { headers: { 'Content-Type': 'text/html' } });
+  if (path === '/ctfd') return new Response('<!doctype html><title>Platform</title><div class="challenge-window" hidden><h2>Hidden challenge</h2><a download href="/files/hidden.txt">hidden</a></div><div class="modal show"><section class="modal-content"><h2 class="challenge-name">Web fixture</h2><span class="challenge-category">Web</span><p id="challenge-text">Inspect this local challenge.</p><input value="do-not-collect"><script type="application/json">hidden-script-text</script><div class="challenge-files"><a href="/files/challenge.txt?ticket=local" download="challenge.txt">attachment</a><a href="/files/challenge.txt?ticket=local">duplicate</a><a href="javascript:alert(1)">unsafe</a><a href="blob:http://localhost/fixture">blob</a></div><div class="challenge-connection-info">实例地址：<a href="http://127.0.0.1:45678/target">访问题目</a></div><div>远程地址：<input readonly value="https://target.example.invalid/readonly"></div><p>靶机地址：https://target.example.invalid/text。</p><p><a href="https://example.invalid/about">参考资料</a></p><div hidden class="connection-info"><a href="https://hidden.invalid/">隐藏实例</a></div><a href="https://user:secret@target.example.invalid/">unsafe credentials</a></section></div>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+  if (path === '/generic') return new Response('<!doctype html><title>Generic fallback</title><main><h1>Misc fixture</h1><p id="selected">Only this selected sentence.</p><p>Other page content.</p><a download href="/files/challenge.txt">file</a><a href="https://example.invalid/about">ordinary link</a></main>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
   return new Response('not found', { status: 404 });
 } });
 const fixtureBase = 'http://127.0.0.1:' + fixture.port;
@@ -35,7 +38,7 @@ try {
   const challenge = await browser.newPage();
   console.log('Checking visible CTFd fixture');
   await challenge.goto(fixtureBase + '/ctfd');
-  const collect = () => challenge.evaluate('(' + collectorSource + ')()');
+  const collect = (mode = 'challenge') => challenge.evaluate('(' + collectorSource.slice(collectorSource.indexOf('function collectPage')) + ')(' + JSON.stringify(mode) + ')');
   const ctfd = await collect();
   assert.equal(ctfd.title, 'Web fixture');
   assert.equal(ctfd.category, 'web');
@@ -48,7 +51,8 @@ try {
   assert.ok(!ctfd.description.includes('Hidden challenge'));
   assert.equal(ctfd.autoRun, false);
   assert.equal(ctfd.allowShell, false);
-  evidence.ctfd = { title: ctfd.title, category: ctfd.category, attachments: ctfd.attachments.length, visibilityAndFiltering: 'passed' };
+  assert.deepEqual(ctfd.targetUrls.sort(), ['http://127.0.0.1:45678/target', 'https://target.example.invalid/readonly', 'https://target.example.invalid/text']);
+  evidence.ctfd = { title: ctfd.title, category: ctfd.category, attachments: ctfd.attachments.length, targets: ctfd.targetUrls.length, visibilityAndFiltering: 'passed' };
 
   await challenge.goto(fixtureBase + '/generic');
   console.log('Checking selected generic fixture');
@@ -58,6 +62,7 @@ try {
   assert.equal(generic.category, 'misc');
   assert.equal(generic.description, 'Only this selected sentence.');
   assert.equal(generic.attachments.length, 1);
+  assert.equal(generic.targetUrls.length, 0);
   evidence.generic = { title: generic.title, category: generic.category, selectedText: 'passed', ordinaryLinkExcluded: 'passed' };
 
   const popup = await browser.newPage();
@@ -67,13 +72,15 @@ try {
   popup.on('console', (message: any) => { if (message.type() === 'error') console.log('Popup console:', message.text()); });
   await popup.setBypassCSP(true);
   await popup.goto(base);
+  await popup.setViewport({ width: 400, height: 700 });
   await popup.setContent(popupHtml.replace(/<link[^>]+>/, '').replace(/<script[^>]+><\/script>/, ''));
+  await popup.addStyleTag({ content: popupCss });
   const pairing = await (await fetch(base + '/api/pairing')).json() as { token: string };
   await popup.exposeFunction('__collectFixture', collect);
   await popup.evaluate((configuration: { endpoint: string; token: string }) => {
-    (window as any).chrome = { storage: { local: { get: async () => configuration, set: async () => {} } }, tabs: { query: async () => [{ id: 1, url: 'http://127.0.0.1/generic' }] }, scripting: { executeScript: async () => [{ result: await (window as any).__collectFixture() }] } };
+    (window as any).chrome = { storage: { local: { get: async () => configuration, set: async () => {} } }, tabs: { query: async () => [{ id: 1, url: 'http://127.0.0.1/generic' }] }, scripting: { executeScript: async (details: any) => [{ result: await (window as any).__collectFixture(details.args?.[0]) }] } };
   }, { endpoint: base, token: pairing.token });
-  await popup.addScriptTag({ type: 'module', content: source });
+  await popup.addScriptTag({ type: 'module', content: popupSource });
   console.log('Popup module added', errors, await popup.evaluate(() => ({ token: Boolean((document.querySelector('#token') as HTMLInputElement)?.value), storage: Boolean((window as any).chrome.storage) })));
   await popup.waitForFunction(() => (document.querySelector('#token') as HTMLInputElement).value.length > 0);
   await popup.click('#capture');
@@ -86,6 +93,7 @@ try {
   assert.equal(tasks[0].description, generic.description);
   assert.equal(tasks[0].autoRun, false);
   assert.equal(tasks[0].allowShell, false);
+  assert.deepEqual(tasks[0].targetUrls, []);
   const taskId = tasks[0].id;
   let imported: any;
   for (let attempt = 0; attempt < 100; attempt++) { imported = await (await fetch(base + '/api/tasks/' + taskId)).json(); if (['ready', 'failed'].includes(imported.status)) break; await Bun.sleep(50); }
@@ -97,6 +105,66 @@ try {
   await popup.waitForFunction(() => document.querySelector('#status')?.textContent?.includes('配对码无效'));
   assert.equal((await (await fetch(base + '/api/tasks')).json() as any[]).length, 1);
   evidence.invalidPairingRejected = true;
+
+  console.log('Checking ctf.show list status fixture (intercepted, no authenticated site)');
+  await challenge.setRequestInterception(true);
+  challenge.on('request', (request: any) => request.url() === 'https://ctf.show/challenges' ? request.respond({ status: 200, contentType: 'text/html', body: ctfshowFixture }) : request.abort());
+  await challenge.goto('https://ctf.show/challenges');
+  const scanned = await collect('list');
+  assert.equal(scanned.items.length, 6);
+  assert.deepEqual(scanned.items.map((item: any) => item.status), ['solved', 'solved', 'unsolved', 'unknown', 'unsolved', 'solved']);
+  assert.equal(scanned.items[0].estimated, undefined);
+  assert.equal(scanned.items[2].estimated, true);
+  assert.equal(scanned.items[5].estimated, true);
+  assert.equal(scanned.items[4].statusReason, 'data-solved=false');
+  assert.equal(scanned.items[2].url, 'https://ctf.show/challenges/3');
+  let listCaptureRejected = false;
+  try { await collect(); } catch (error) { listCaptureRejected = String(error).includes('当前是题目列表'); }
+  assert.equal(listCaptureRejected, true);
+  await popup.evaluate((token: string) => { (document.querySelector('#token') as HTMLInputElement).value = token; }, pairing.token);
+  await popup.click('#scan');
+  await popup.waitForFunction(() => document.querySelector('#scan-summary')?.textContent?.includes('6 题'));
+  assert.equal(await popup.$$eval('.fw-custom-item', nodes => nodes.length), 3);
+  assert.equal(await popup.$$eval('.fw-custom-item input:checked', nodes => nodes.length), 2);
+  await popup.click('#show-solved');
+  assert.equal(await popup.$$eval('.fw-custom-item', nodes => nodes.length), 6);
+  assert.equal(await popup.$$eval('.fw-custom-item input:checked', nodes => nodes.length), 2);
+  await popup.click('#show-solved');
+  await popup.screenshot({ path: join(project, 'review/extension-popup-list.png'), fullPage: true });
+  assert.equal(await popup.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  assert.equal(await popup.$$eval('h1', nodes => nodes.length), 1);
+  const axePath = join(homedir(), '.bun/install/global/node_modules/axe-core/axe.min.js');
+  if (existsSync(axePath)) {
+    await popup.addScriptTag({ content: await readFile(axePath, 'utf8') });
+    const axe = await popup.evaluate(async () => (window as any).axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21aa'] } }));
+    assert.deepEqual(axe.violations.map((violation: any) => ({ id: violation.id, impact: violation.impact, nodes: violation.nodes.length })), []);
+    evidence.accessibility = { wcagViolations: 0, engine: 'existing axe-core' };
+  }
+  // Match the native popup intrinsic width rather than a mobile browser tab.
+  await popup.setViewport({ width: 380, height: 700 });
+  assert.equal(await popup.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await popup.screenshot({ path: join(project, 'review/extension-popup-narrow.png'), fullPage: true });
+  await popup.click('#import-selected');
+  await popup.waitForFunction(() => document.querySelector('#status')?.textContent?.includes('已导入 2 道题'));
+  const listTasks = await (await fetch(base + '/api/tasks')).json() as any[];
+  assert.equal(listTasks.length, 3);
+  const summaries = listTasks.filter(task => task.id !== taskId);
+  assert.deepEqual(summaries.map(task => task.title).sort(), ['HTTPS中间人攻击', '显式未完成优先'].sort());
+  assert.ok(summaries.every(task => task.description.includes('列表摘要，尚未采集完整题面') && !task.autoRun && !task.allowShell && task.targetUrls.length === 0));
+  assert.equal(await popup.$eval('#import-selected', element => (element as HTMLButtonElement).disabled), true);
+  assert.deepEqual(errors, []);
+  evidence.list = { recognized: scanned.items.length, solvedSkipped: 3, selectedUnsolved: 2, unknownNotSelected: true, semanticBeforeColor: true, duplicateIdRemoved: true, listPageCaptureRejected: true, summaryImports: summaries.length, pageErrors: errors, desktopAndNarrowNoOverflow: true };
+  challenge.removeAllListeners('request');
+  await challenge.setRequestInterception(false);
+  await challenge.goto(fixtureBase + '/ctfd');
+  await popup.click('#capture');
+  await popup.waitForFunction(() => document.querySelector('#status')?.textContent?.includes('3 个远程目标'));
+  const allTasks = await (await fetch(base + '/api/tasks')).json() as any[];
+  const withTargets = allTasks.find(task => task.title === 'Web fixture');
+  assert.deepEqual(withTargets.targetUrls.sort(), ctfd.targetUrls.sort());
+  assert.equal(withTargets.allowShell, false);
+  assert.equal(withTargets.autoRun, false);
+  evidence.targetImport = { savedTargets: withTargets.targetUrls.length, credentialsAndOrdinaryLinksExcluded: true, automaticExecution: false };
   evidence.limitations = ['Chrome extension APIs are mocked for a reproducible fixture; unpacked-extension permissions and real authenticated CTF sites still require manual sideload validation.'];
   await writeFile(join(project, 'review/extension-evidence.json'), JSON.stringify(evidence, null, 2) + '\n');
   console.log(JSON.stringify(evidence, null, 2));

@@ -3,22 +3,50 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>CTF Workbench · 采集</title>
+  <title>FlagDock · 浏览器采集</title>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <header><span class="mark" aria-hidden="true">F</span><div><strong>CTF WORKBENCH</strong><span class="caption">把当前题目带回工作台</span></div></header>
+  <header class="fw-custom-header">
+    <strong>FlagDock</strong>
+    <a id="open" href="http://127.0.0.1:4317" target="_blank" rel="noopener">打开工作台 ↗</a>
+  </header>
   <main>
-    <h1>采集当前题目</h1>
-    <p>自动识别题面和附件链接。首次使用时，从工作台的设置页面复制配对码。</p>
-    <label for="endpoint">本地工作台地址</label>
-    <input id="endpoint" type="url" value="http://127.0.0.1:4317" autocomplete="url">
-    <label for="token">配对码</label>
-    <input id="token" type="password" autocomplete="off" placeholder="粘贴设置页中的配对码">
-    <div class="actions"><button id="save" class="secondary">保存配置</button><button id="capture">识别并导入</button></div>
-    <p id="status" role="status" aria-live="polite"></p>
-    <p class="note">先打开具体题目，再点击导入。选中文字时优先采集选区；登录凭据不会自动导出。需要登录的附件可能需要手动补充。</p>
-    <a id="open" href="http://127.0.0.1:4317" target="_blank" rel="noopener">打开本地工作台 ↗</a>
+    <div class="fw-custom-heading">
+      <h1>浏览器采集</h1>
+      <p class="fw-custom-intro">采集题面、附件与实例地址，保存到本地工作台。</p>
+    </div>
+    <div class="fw-custom-actions" role="group" aria-label="采集操作">
+      <button id="capture" type="button">采集当前题目</button>
+      <button id="scan" type="button" class="fw-custom-secondary">扫描题目列表</button>
+    </div>
+    <p id="status" role="status" aria-live="polite" aria-atomic="true"></p>
+    <details id="configuration" open>
+      <summary>连接配置</summary>
+      <div class="fw-custom-config">
+        <label for="endpoint">本地工作台地址</label>
+        <input id="endpoint" type="url" value="http://127.0.0.1:4317" autocomplete="url" spellcheck="false">
+        <label for="token">配对码</label>
+        <input id="token" type="password" autocomplete="off" placeholder="粘贴配对码" aria-describedby="pairing-help">
+        <p id="pairing-help" class="fw-custom-note">从工作台设置页复制配对码。保存配置后仍需实际采集验证连接。</p>
+        <button id="save" type="button" class="fw-custom-secondary">保存配置</button>
+      </div>
+    </details>
+    <section id="scan-results" hidden aria-labelledby="scan-heading">
+      <h2 id="scan-heading">本页题目</h2>
+      <p id="scan-summary" class="fw-custom-note"></p>
+      <label for="show-solved" class="fw-custom-toggle"><input id="show-solved" type="checkbox">显示已完成题目</label>
+      <div id="challenge-list" class="fw-custom-list" role="group" aria-label="选择要导入的题目摘要"></div>
+      <button id="import-selected" type="button" class="fw-custom-import" disabled>导入所选摘要</button>
+      <p class="fw-custom-note">摘要不含完整题面。打开题目后，点击“采集当前题目”获取附件和实例地址。</p>
+    </section>
+    <details class="fw-custom-help">
+      <summary>采集说明</summary>
+      <div class="fw-custom-help-content">
+        <p class="fw-custom-note">完成状态优先读取页面标记；ctf.show 颜色识别会标为估计。</p>
+        <p class="fw-custom-note">导入后由你在工作台开始测试，登录凭据不会自动导出。</p>
+      </div>
+    </details>
   </main>
   <script type="module" src="popup.js"></script>
 </body>

@@ -1,5 +1,7 @@
 # 浏览器采集验收
 
+后续题目列表、远程实例与模型关联验收见 [本轮综合报告](ctfshow-remote-review.md)。本页保留初版采集闭环的验证范围；扩展弹窗排版单独复查。
+
 日期：2026-12-31。执行命令：
 
     bun run review/extension-review.ts

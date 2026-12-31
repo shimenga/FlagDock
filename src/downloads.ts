@@ -38,10 +38,11 @@ export class DownloadManager {
   private activePromises=new Set<Promise<void>>();
   private closed=false;
   constructor(private store:Store,private bus:EventBus,private host:DownloadHost){}
+  hasTask(taskId:string):boolean {return this.pending.some(job=>job.taskId===taskId)||[...this.active.values()].some(job=>job.taskId===taskId);}
   enqueue(taskId:string) {
     const task=this.store.getTask(taskId);if(!task)throw new Error('任务不存在。');
     if(task.status==='running')throw new Error('任务正在执行，请先取消后再下载。');
-    if([...this.active.values()].some(job=>job.taskId===taskId&&!job.controller.signal.aborted))throw new Error('附件正在下载，请等待完成或先取消。');
+    if(this.hasTask(taskId))throw new Error('附件下载尚未完全结束，请等待后重试。');
     const attachments=task.attachments.map(a=>a.status==='completed'?a:{...a,status:'queued' as const,error:undefined,speedBps:0});
     this.host.updateTask(taskId,{attachments,status:attachments.length?'queued':'ready',stage:attachments.length?'等待下载':'附件已就绪',error:undefined});
     for(const item of attachments){if(item.status==='completed')continue;const key=taskId+':'+item.id;const active=this.active.get(key);if((!active||active.controller.signal.aborted)&&!this.pending.some(p=>p.taskId===taskId&&p.attachmentId===item.id))this.pending.push({taskId,attachmentId:item.id});}

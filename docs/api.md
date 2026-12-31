@@ -42,6 +42,7 @@ src/prompts.ts 导出 `buildTaskPrompt(task: TaskRecord, role?: ModelRole): stri
 | GET /api/tasks/:id | TaskRecord |
 | POST /api/tasks/:id/download | `{}` → `{ok:true}`，重试／续传下载 |
 | POST /api/tasks/:id/check-files | `{}` → TaskRecord；核对用户手动放入 attachments/ 的同名文件，存在则标为已归档（未校验远端完整性） |
+| POST /api/tasks/:id/check-targets | `{}` → `{checks:RemoteTargetCheck[]}`；仅检查当前任务所列远程目标的 HTTP 连通性，记录任务与产物，不调用模型 |
 | POST /api/tasks/:id/run | `{allowShell?:boolean}` → `{ok:true}`，立即后台执行 |
 | POST /api/tasks/:id/cancel | `{}` → `{ok:true}` |
 | POST /api/tasks/:id/retry | `{}` → `{ok:true}`，按未完成阶段重试 |
@@ -71,6 +72,8 @@ src/prompts.ts 导出 `buildTaskPrompt(task: TaskRecord, role?: ModelRole): stri
 ## 模型及路由行为
 
 模型协议为 `openai-chat`、`openai-responses`、`gemini`、`anthropic`。Base URL 应包含服务所需的版本前缀；程序分别追加 `/chat/completions`、`/responses`、`/models/{modelId}:generateContent`、`/messages`。独立模型配置包含协议、Base URL、Model ID、凭据、超时、并发、工具能力声明及可选价格。直接请求与 OMP 执行共享按模型 ID 限制的并发槽位。
+
+模型 POST／PATCH 保存后，若 `primaryModelId` 为空且恰有一个 `enabled && supportsTools` 模型，自动将其关联为主要执行模型，并发送 `routing` SSE 更新；响应仍为 `ModelConfig`。启动兼容迁移使用相同规则，且只在成功取得监听端口后执行。已有主要路由保持原值；多个可用模型需手动选择，删除模型不会自动改选。自动关联不发送模型请求，也不自动运行任务。
 
 模型发现使用 `POST /api/models/discover`，输入可含 `protocol`、`baseUrl`、`apiKey`、`timeoutMs`、`modelConfigId`、`clearApiKey`。新配置需提供 Base URL，协议省略时默认为 `openai-chat`；传 `modelConfigId` 时，省略的连接参数及空 API Key 复用该配置，`clearApiKey:true` 可在本次查询中不使用已保存密钥。查询对停用配置同样可用，无需提供显示名称或 Model ID，不写入数据库或发送 SSE 更新。四种协议均使用 `/models` 列表路径和各自的认证方式；支持有界分页、去重，达到上限时以 `truncated:true` 提示结果不完整。列表只提供 ID 和名称；上下文窗口由下面的独立目录接口查询。供应商不支持模型列表时，可继续手动填写 ID。
 
@@ -112,4 +115,26 @@ OMP 以独立 RPC 子进程运行，不需要 fork 或覆盖个人配置。模�
 
 设置 workspaceRoot 只影响之后创建的任务，原有任务保留创建时的 workspacePath。手工归档附件需使用任务列表中的 fileName 放到 attachments/；check-files 只检查本地文件存在性和路径边界，不验证远端完整性。文件下载端点复用产物允许列表，拒绝隐藏内部文件、目录跳转和工作目录外的符号链接／junction。
 
-浏览器扩展在用户点击时采集当前题目，导入时固定 autoRun=false、allowShell=false。扩展不自动登录或导出 Cookie；blob、POST 与复杂认证下载保留浏览器下载后手工归档的路径。
+浏览器扩展在用户点击时采集当前题目，或预览当前页题目列表后导入所选摘要，导入时固定 autoRun=false、allowShell=false。已完成项默认跳过，状态未知项不自动当作未完成。列表摘要不冒充完整题面，不自动翻页、打开题目或启动实例。扩展不自动登录或导出 Cookie；blob、POST 与复杂认证下载保留浏览器下载后手工归档的路径。
+
+## 远程目标与检查
+
+`TaskInput.targetUrls?:string[]` 为独立目标列表，不复用 `sourceUrl` 或附件字段。创建时验证最多 16 个 HTTP(S) URL、每条不超过 4096 字符、不含 URL 账号密码，移除片段并去重。`TaskRecord` 增加 `targetUrls:string[]` 和 `targetChecks:RemoteTargetCheck[]`；旧任务读取时提供空数组，不因读取重写数据库。
+
+```ts
+interface RemoteTargetCheck {
+  url: string;
+  reachable: boolean; // 收到 HTTP 响应，包括 4xx / 5xx；不代表解题成功
+  statusCode?: number;
+  latencyMs: number;
+  checkedAt: string;
+  error?: string;
+  redirectUrl?: string; // 只记录，不自动跟随
+}
+```
+
+`check-targets` 不接受临时覆盖目标，使用任务已保存的列表。每目标 8 秒，单任务并发 3、全局最多两个检查任务；仅 HEAD，收到 405／501 时退回 GET，取消响应正文，不跟随重定向、不携带 Cookie 或配置中的模型凭据。检测成功只表示检查结束；单个地址的失败保留于 checks。任务、`challenge.json` 保存目标；实际检查覆盖写入 `artifacts/remote-checks.json`，提示词与本地 WP 引用实际结果。
+
+正在执行／下载／排队的任务不能开始检查；同任务重复检查及检查期间运行、重试、下载、生成 WP 返回 409，全局检查名额耗尽返回 429。`cancel` 中止当前检查，服务关闭会等待检查释放资源。任务没有目标时返回 400。
+
+OMP 默认仅有文件工具，单独填写 URL 不代表具备联网执行能力。进一步请求远程实例沿用任务显式 `allowShell` 授权及当前机器已有工具。来源页、重定向目的地不自动纳入测试范围；不会自动启动比赛实例或提交 flag，密码学题目按当前任务提供的材料正常执行，不针对任务之外的真实系统或凭据。

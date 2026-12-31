@@ -1,7 +1,7 @@
 ---
 name: fieldwork-design
 description: 用于本地专业工作台的仪表盘、主从列表、长文本阅读器和表单编辑器；强调密集信息的可读性与状态真实性。
-version: 2026-12-31
+version: 2026-12-31.1
 ---
 
 # 1. Scope and Priority
@@ -23,6 +23,8 @@ version: 2026-12-31
 - [SHOULD] Decision：主从布局左侧约 42%，右侧约 58%；窄屏改为上下布局。依据：保证长文本可读宽度。
 - [SHOULD] Decision：编辑器使用约 240px 的紧凑目录与弹性表单两栏，分组用留白和细线区分，次要录入可使用原生 disclosure。依据：用户反馈表单杂乱，本轮缩短滚动并突出主要操作。
 - [MUST] 每个可见页面恰有一个 h1，正文顺序与视觉阅读顺序一致。
+- [SHOULD] Decision：浏览器扩展弹窗使用 380px 固有宽度，并在根元素与正文同时声明最小宽度，避免原生弹窗按初始视口收缩；顶栏与短操作文字保持横排，长题名自然换行。依据：用户截图中扩展弹窗收缩，文字与按钮变为逐字竖排；仅适用于扩展弹窗。
+- [SHOULD] Decision：扩展弹窗使用紧凑顶栏、16px 内容边距、20px 主标题和上下排列的主要操作；次要配置与长说明可折叠，列表区域独立滚动。依据：扩展可用空间有限，需要在首屏看见主要操作；不改变工作台网页布局。
 
 # 4. Visual Rules
 
@@ -60,8 +62,9 @@ version: 2026-12-31
 | 表格 | `.table-wrap .data-table` | public/styles.css | 密集数据 | implemented |
 | 空状态 | `.empty-state` | public/styles.css | 确认没有数据 | implemented |
 | 对话框与通知 | `.dialog .toast` | public/styles.css | 编辑浮层与短反馈 | implemented |
+| 扩展弹窗布局与控件 | `.fw-custom-*`、`button`、`input`、`details`、`summary` | extension/popup.css | 扩展包内的独立弹窗；沿用上述语义颜色、字体、控件与 focus 规则 | implemented |
 
-- [MUST] 页面只使用上述公共 primitive 名称；新增页面布局类使用 `fw-custom-` 前缀，并在公共样式文件内实现。
+- [MUST] 页面只使用上述公共 primitive 名称；新增页面布局类使用 `fw-custom-` 前缀，并在所属样式入口内实现。工作台使用 public/styles.css，扩展弹窗使用 extension/popup.css。
 - [MUST] 页面样式不得重定义公共 primitive 的字体、边框和语义颜色；需要变体时在公共样式中实现。
 - [SHOULD] Decision：嵌套示例为 `<section class="panel"><header class="panel-header">…</header><div class="panel-body">…</div></section>`。依据：统一分组外观。
 
@@ -84,7 +87,7 @@ version: 2026-12-31
 
 # 8. Implementation and Integration
 
-- [MUST] 样式入口为 public/styles.css，所有共享 token 在其 :root 中定义。
+- [MUST] 工作台样式入口为 public/styles.css，所有共享 token 在其 :root 中定义。扩展弹窗因独立打包使用 extension/popup.css，在其 :root 中映射相同语义 token 值，不加载远程样式。
 - [MUST] 使用已安装的系统字体和自制 SVG，不依赖远程字体、CDN 或图片。
 - [SHOULD] Decision：固定浅色主题并让原生控件使用 light color-scheme。依据：本轮范围。
 

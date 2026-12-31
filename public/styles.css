@@ -188,6 +188,14 @@ svg { width: 18px; height: 18px; flex-shrink: 0; vertical-align: middle; }
 .fw-custom-description-clamped { display: -webkit-box; -webkit-line-clamp: 10; -webkit-box-orient: vertical; overflow: hidden; }
 .fw-custom-source { display: flex; flex-direction: column; gap: var(--space-1); margin-top: var(--space-4); }
 .fw-custom-link { color: var(--accent); overflow-wrap: anywhere; text-underline-offset: 3px; }
+.fw-custom-remote-targets { min-width: 0; }
+.fw-custom-target-list { list-style: none; margin: var(--space-3) 0; padding: 0; }
+.fw-custom-target { min-width: 0; padding: var(--space-4) 0; border-bottom: 1px solid var(--border); }
+.fw-custom-target > .fw-custom-link { display: block; font-family: var(--font-mono); font-size: var(--text-sm); }
+.fw-custom-target-meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); margin-top: var(--space-2); color: var(--muted); font-size: var(--text-sm); }
+.fw-custom-target > .field-error, .fw-custom-target-redirect { margin-top: var(--space-2); }
+.fw-custom-target-redirect { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-sm); }
+.fw-custom-target-agent-note { margin-top: var(--space-4); }
 .fw-custom-result { border-left: 2px solid var(--success); padding: var(--space-3) var(--space-4); margin-top: var(--space-6); background: var(--success-soft); }
 .fw-custom-result h3 { margin-bottom: var(--space-2); }
 .fw-custom-result-text { max-height: 260px; overflow-y: auto; }

@@ -18,7 +18,7 @@ test('recovers interrupted tasks only after acquiring the listening port', async
       id: 'attachment-' + index, url: 'http://127.0.0.1:9/fixture-' + index, fileName: 'fixture-' + index + '.bin',
       status: attachmentStatus, totalBytes: 100, downloadedBytes: 40 + index, speedBps: 17, connections: 1,
     })),
-    workspacePath: join(directory, 'workspace', status), modelId: null, allowShell: false, autoRun: false,
+    targetUrls: [], targetChecks: [], workspacePath: join(directory, 'workspace', status), modelId: null, allowShell: false, autoRun: false,
     resultSummary: '', createdAt: timestamp, updatedAt: timestamp,
   }));
   let blocker: ReturnType<typeof Bun.serve> | undefined;

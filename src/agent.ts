@@ -64,6 +64,7 @@ export class AgentRunner {
   private readonly active = new Map<string, RunContext>();
   private readonly writing = new Set<string>();
   constructor(private readonly host: AgentHost, private readonly runtime: { spawn?: (command: string[], options: any) => ReturnType<typeof Bun.spawn> } = {}) {}
+  isBusy(taskId: string): boolean { return this.active.has(taskId) || this.writing.has(taskId); }
 
   cancel(taskId: string): void {
     const ctx = this.active.get(taskId);
